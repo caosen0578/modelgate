@@ -46,6 +46,7 @@ public class PermInventoryTest {
             CredentialController.class, GatewayConfigController.class, ModelAuthController.class,
             ModelController.class, ProviderAdapterController.class, PayloadController.class, ServiceAuthController.class,
             ServiceController.class, UsageStatsController.class, PersonalAccessController.class, EvaluationController.class,
+            PayloadModelStatusController.class,
     };
 
     private static int pass;
@@ -181,6 +182,7 @@ public class PermInventoryTest {
         String l4Block = doc.substring(l4, end < 0 ? doc.length() : end);
         for (String p : new String[]{"/modelgate/credentials/secret", "/modelgate/services/secret",
                 "/modelgate/payload/query", "/modelgate/payload/detail", "/modelgate/payload/replay",
+                "/modelgate/payload/model-status", "/modelgate/payload/personal/model-status",
                 "/modelgate/personal-access/credentials/create", "/modelgate/personal-access/credentials/secret"}) {
             check(p + " 归在 L4", l4Block.contains("`" + p + "`"));
         }

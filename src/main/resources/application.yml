@@ -359,6 +359,14 @@ modelgate:
     #     · 会重启容器       → 保持 true，改为要求平台在调 /shutdown 之后等 N 分钟再发 SIGTERM
     available-always-200: true
 
+  # 模型状态仅由管理面读取。采集进程使用独立启动参数，配置示例见部署文档。
+  model-monitor:
+    enabled: false
+    interval-seconds: 30
+    retention-days: 7
+    concurrency: 4
+    deployments: []
+
   payload-log:
     enabled: true                  # 全局总开关。授权级开关控制"记哪些"，本开关是磁盘告警时的一键止血手段
     buffer-size: 20000             # 内存队列条数。报文体积远大于审计记录，取审计的 1/10 控制堆占用；满时丢弃并打 WARN（绝不阻塞业务）

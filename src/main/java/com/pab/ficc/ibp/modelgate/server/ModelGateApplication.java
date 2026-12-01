@@ -1,5 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server;
 
+import com.pab.ficc.ibp.modelgate.monitor.ModelMonitorCollectorApplication;
+import com.pab.ficc.ibp.modelgate.server.service.monitor.ModelMonitorSettings;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
@@ -10,6 +12,8 @@ import org.springframework.core.Ordered;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.util.StringUtils;
+
+import java.util.Arrays;
 
 /**
  * 本地业务配置来自 application.yml；内网配置中心由内网框架接入。
@@ -38,6 +42,11 @@ import org.springframework.util.StringUtils;
 public class ModelGateApplication {
 
     public static void main(String[] args) {
+        // 采集进程使用同一制品，单独启动后只装配采集与数据源。
+        if (Arrays.asList(args).contains(ModelMonitorSettings.COLLECTOR_FLAG)) {
+            ModelMonitorCollectorApplication.run(args);
+            return;
+        }
         SpringApplication application = new SpringApplication(ModelGateApplication.class);
         configurePort(application, System.getenv("PORT_NO"));
         application.run(args);

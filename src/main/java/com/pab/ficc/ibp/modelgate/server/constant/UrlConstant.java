@@ -73,6 +73,10 @@ public interface UrlConstant {
     String MG_STATS       = "/stats";
     String MG_AUDIT       = "/audit";
     String MG_PAYLOAD     = "/payload";
+    /** 查询应用报文发生时或当前的模型部署指标。 */
+    String PAYLOAD_MODEL_STATUS = "/model-status";
+    /** 查询指定 UM 的个人报文关联的模型部署指标。 */
+    String PAYLOAD_PERSONAL_MODEL_STATUS = "/personal/model-status";
     String MG_EVALUATION  = "/evaluation";
 
     /** 明确列举内部资源；绝不能用空 BASE + '/'，否则全部业务路径会被免鉴权。 */

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pab.ficc.ibp.modelgate.server.mapper.ModelMonitorMapper">
+    <!-- 采样周期与端点共同标识一条观测，滚动发布重采同一周期时保留成功观测。 -->
+    <insert id="saveSamples" timeout="4">
+        INSERT INTO mg_model_metric_sample
+            (deployment_id, endpoint_id, sampled_at, status, waiting, running, first_token_p95_ms, first_token_buckets)
+        VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (#{row.deploymentId}, #{row.endpointId}, #{row.sampledAt}, #{row.status}, #{row.waiting}, #{row.running},
+             #{row.firstTokenP95Ms}, #{row.firstTokenBuckets})
+        </foreach>
+        ON DUPLICATE KEY UPDATE
+            waiting = CASE WHEN VALUES(status) = 'OK' THEN VALUES(waiting) ELSE waiting END,
+            running = CASE WHEN VALUES(status) = 'OK' THEN VALUES(running) ELSE running END,
+            first_token_p95_ms = CASE WHEN VALUES(status) = 'OK' THEN VALUES(first_token_p95_ms) ELSE first_token_p95_ms END,
+            first_token_buckets = CASE WHEN VALUES(status) = 'OK' THEN VALUES(first_token_buckets) ELSE first_token_buckets END,
+            status = CASE WHEN status = 'OK' THEN status ELSE VALUES(status) END
+    </insert>
+</mapper>
