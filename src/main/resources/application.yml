@@ -359,23 +359,6 @@ modelgate:
     #     · 会重启容器       → 保持 true，改为要求平台在调 /shutdown 之后等 N 分钟再发 SIGTERM
     available-always-200: true
 
-  # 模型监控的首次发布默认值。管理页发布后，两边后台同步数据库版本。
-  model-monitor:
-    # 模型状态总开关。关闭时采集进程常驻等待，管理页仍可维护监控配置。
-    enabled: false
-    # 每轮采集完成后等待的秒数，范围 15–300。网关也用此值划分趋势时间桶。
-    interval-seconds: 30
-    # 监控样本保留天数，范围 1–90。采集进程定期清理超过期限的历史样本。
-    retention-days: 7
-    # 单个采集进程同时发起的监控 HTTP 请求上限，范围 1–8。
-    concurrency: 4
-    # 报文写入时区，默认使用网关 JVM 时区。需要显式指定时可取消下面一行的注释。
-    # payload-zone: Asia/Shanghai
-    # 模型监控部署列表，按模型 ID 和生效时间关联请求。每个部署 1–16 个端点，同时生效最多 160 个。
-    # 同一 coverage 的端点用于主备。已开启监控且列表为空时，展示网关侧审计观测。
-    # 完整的端点、指标名和标签示例见 spec/modelgate/21-报文关联模型监控.md。
-    deployments: []
-
   payload-log:
     enabled: true                  # 全局总开关。授权级开关控制"记哪些"，本开关是磁盘告警时的一键止血手段
     buffer-size: 20000             # 内存队列条数。报文体积远大于审计记录，取审计的 1/10 控制堆占用；满时丢弃并打 WARN（绝不阻塞业务）
