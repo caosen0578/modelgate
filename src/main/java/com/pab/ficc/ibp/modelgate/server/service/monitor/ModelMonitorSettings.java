@@ -6,12 +6,14 @@ import org.springframework.core.env.Environment;
 import java.net.URI;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
 /** 模型与部署的绑定按时间生效。端点顺序决定同一覆盖范围内的主备优先级。 */
 public record ModelMonitorSettings(
@@ -24,31 +26,35 @@ public record ModelMonitorSettings(
         intervalSeconds = bounded(intervalSeconds, 30, 15, 300, "interval-seconds");
         retentionDays = bounded(retentionDays, 7, 1, 90, "retention-days");
         concurrency = bounded(concurrency, 4, 1, 8, "concurrency");
-        payloadZone = payloadZone == null || payloadZone.isBlank() ? ZoneId.systemDefault().getId() : payloadZone;
+        payloadZone = payloadZone == null || payloadZone.isBlank() ? ZoneId.systemDefault().getId() : payloadZone.strip();
         ZoneId.of(payloadZone);
         deployments = deployments == null ? List.of() : List.copyOf(deployments);
         Set<String> ids = new HashSet<>();
-        for (var deployment : deployments) {
+        var boundaries = new TreeMap<Long, Integer>();
+        var ordered = deployments.stream().sorted(Comparator.comparing(Deployment::modelId)
+                .thenComparingLong(Deployment::fromMs)).toList();
+        Deployment previous = null;
+        for (var deployment : ordered) {
             if (!ids.add(deployment.id())) throw new IllegalArgumentException("监控部署 ID 重复");
-            for (var other : deployments) {
-                if (other != deployment && deployment.modelId().equals(other.modelId())
-                        && deployment.fromMs() < other.untilMs() && other.fromMs() < deployment.untilMs()) {
-                    throw new IllegalArgumentException("同一模型的监控部署生效区间重叠");
-                }
+            if (previous != null && previous.modelId().equals(deployment.modelId()) && deployment.fromMs() < previous.untilMs()) {
+                throw new IllegalArgumentException("同一模型的监控部署生效区间重叠");
             }
+            previous = deployment;
+            boundaries.merge(deployment.fromMs(), deployment.endpoints().size(), Integer::sum);
+            boundaries.merge(deployment.untilMs(), -deployment.endpoints().size(), Integer::sum);
         }
-        if (deployments.stream().mapToInt(deployment -> deployment.endpoints().size()).sum() > 160) {
-            throw new IllegalArgumentException("监控端点总数超过 160");
+        // 已结束的部署继续用于报文回溯。只限制任一时刻实际需要采集的端点数。
+        int active = 0;
+        for (int change : boundaries.values()) {
+            active += change;
+            if (active > 160) throw new IllegalArgumentException("同时生效的监控端点不能超过 160 个");
         }
     }
 
-    /** 关闭时跳过绑定，让普通网关节点可随时关闭指标查询。 */
+    /** 尚未通过管理页发布时使用启动配置，关闭采集也允许导入已配置的部署。 */
     public static ModelMonitorSettings load(Environment environment) {
-        if (!environment.getProperty(PREFIX + ".enabled", Boolean.class, false)) {
-            return new ModelMonitorSettings(false, null, null, null, null, null);
-        }
-        return Binder.get(environment).bind(PREFIX, ModelMonitorSettings.class).orElseThrow(
-                () -> new IllegalArgumentException("模型监控配置缺失"));
+        return Binder.get(environment).bind(PREFIX, ModelMonitorSettings.class)
+                .orElseGet(() -> new ModelMonitorSettings(false, null, null, null, null, null));
     }
 
     public Optional<Deployment> deploymentAt(String modelId, long epochMs) {
@@ -84,6 +90,14 @@ public record ModelMonitorSettings(
         public boolean activeAt(long epochMs) {
             return epochMs >= fromMs() && epochMs < untilMs();
         }
+
+        public Deployment endingAt(Instant end) {
+            return new Deployment(id, modelId, name, effectiveFrom, end, metrics, endpoints);
+        }
+
+        public Deployment withEndpoints(List<Endpoint> updated) {
+            return new Deployment(id, modelId, name, effectiveFrom, effectiveUntil, metrics, updated);
+        }
     }
 
     /** 同一 coverage 的端点统计同一批请求，汇总时每轮只采用一个有效来源。 */
@@ -95,9 +109,14 @@ public record ModelMonitorSettings(
             coverage = coverage == null || coverage.isBlank() ? id : key(coverage, "统计范围");
             labels = labels == null ? Map.of() : Map.copyOf(labels);
             if (url == null || !("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme()))
-                    || url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null) {
+                    || url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null
+                    || url.getPort() == 0 || url.getPort() > 65535 || url.getRawAuthority().endsWith(":")) {
                 throw new IllegalArgumentException("监控地址应为有效的 HTTP/HTTPS 地址");
             }
+        }
+
+        public Endpoint withToken(String token) {
+            return new Endpoint(id, name, coverage, url, labels, token);
         }
     }
 

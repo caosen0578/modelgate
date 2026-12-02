@@ -75,6 +75,24 @@ class ModelMonitorAggregationTest {
         assertNotNull(result.endpoints().get(2).points().get(1).firstTokenP95Ms());
     }
 
+    @Test
+    void keepsLegacyCycleAndStartsANewHistogramAtTheCycleChange() {
+        var deployment = new ModelMonitorSettings.Deployment("a", "model-a", "A", Instant.EPOCH, null,
+                null, List.of(endpoint("primary", "a")));
+        var old = sample("primary", 0, 5, "OK", "{\"1.0\":1,\"Infinity\":1}", null);
+        var before = sample("primary", 30_000, 6, "OK", "{\"1.0\":21,\"Infinity\":21}", null);
+        var switched = sample("primary", 45_000, 4, "OK", "{\"1.0\":41,\"Infinity\":41}", null);
+        switched.setIntervalSeconds(15);
+        var after = sample("primary", 60_000, 9, "OK", "{\"1.0\":61,\"Infinity\":61}", null);
+        after.setIntervalSeconds(15);
+
+        var points = aggregation.aggregate(deployment, List.of(old, before, switched, after), 0, 30_000).points();
+        assertEquals(950.0, points.get(1).firstTokenP95Ms(), 0.001);
+        assertNull(points.get(2).firstTokenP95Ms());
+        assertEquals(4L, points.get(2).waiting());
+        assertEquals(950.0, points.get(3).firstTokenP95Ms(), 0.001);
+    }
+
     private static ModelMonitorSettings.Deployment deployment() {
         return new ModelMonitorSettings.Deployment("deployment-a", "model-a", "A",
                 Instant.EPOCH, null, null, List.of(endpoint("primary", "a"), endpoint("backup", "a"), endpoint("other", "b")));

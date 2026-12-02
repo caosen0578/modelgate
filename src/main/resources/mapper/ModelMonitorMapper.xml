@@ -4,13 +4,14 @@
     <!-- 采样周期与端点共同标识一条观测，滚动发布重采同一周期时保留成功观测。 -->
     <insert id="saveSamples" timeout="4">
         INSERT INTO mg_model_metric_sample
-            (deployment_id, endpoint_id, sampled_at, status, waiting, running, first_token_p95_ms, first_token_buckets)
+            (deployment_id, endpoint_id, sampled_at, interval_seconds, status, waiting, running, first_token_p95_ms, first_token_buckets)
         VALUES
         <foreach collection="rows" item="row" separator=",">
-            (#{row.deploymentId}, #{row.endpointId}, #{row.sampledAt}, #{row.status}, #{row.waiting}, #{row.running},
+            (#{row.deploymentId}, #{row.endpointId}, #{row.sampledAt}, #{row.intervalSeconds}, #{row.status}, #{row.waiting}, #{row.running},
              #{row.firstTokenP95Ms}, #{row.firstTokenBuckets})
         </foreach>
         ON DUPLICATE KEY UPDATE
+            interval_seconds = CASE WHEN VALUES(status) = 'OK' THEN VALUES(interval_seconds) ELSE interval_seconds END,
             waiting = CASE WHEN VALUES(status) = 'OK' THEN VALUES(waiting) ELSE waiting END,
             running = CASE WHEN VALUES(status) = 'OK' THEN VALUES(running) ELSE running END,
             first_token_p95_ms = CASE WHEN VALUES(status) = 'OK' THEN VALUES(first_token_p95_ms) ELSE first_token_p95_ms END,

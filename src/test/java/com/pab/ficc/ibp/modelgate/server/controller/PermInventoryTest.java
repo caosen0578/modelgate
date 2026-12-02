@@ -47,6 +47,7 @@ public class PermInventoryTest {
             ModelController.class, ProviderAdapterController.class, PayloadController.class, ServiceAuthController.class,
             ServiceController.class, UsageStatsController.class, PersonalAccessController.class, EvaluationController.class,
             PayloadModelStatusController.class,
+            ModelMonitorConfigController.class,
     };
 
     private static int pass;

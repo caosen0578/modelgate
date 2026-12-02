@@ -70,6 +70,14 @@ public interface UrlConstant {
     String MG_ACCESS      = "/access";
     String MG_CONFIG      = "/config";
     String MODEL_PUBLIC_BASE_URL = "/model-public-base-url";
+    /** 读取模型监控配置、可选模型和独立采集器的生效状态。 */
+    String MODEL_MONITOR_CONFIG = "/model-monitor";
+    /** 发布模型监控的全局设置。 */
+    String MODEL_MONITOR_SAVE_SETTINGS = "/model-monitor/save-settings";
+    /** 发布立即或定时生效的监控部署版本。 */
+    String MODEL_MONITOR_RELEASE_DEPLOYMENT = "/model-monitor/release-deployment";
+    /** 停止已生效部署，或取消待生效部署。 */
+    String MODEL_MONITOR_END_DEPLOYMENT = "/model-monitor/end-deployment";
     String MG_STATS       = "/stats";
     String MG_AUDIT       = "/audit";
     String MG_PAYLOAD     = "/payload";

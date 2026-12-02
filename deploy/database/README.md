@@ -4,7 +4,7 @@
 
 仅mg_*模型网关表。ModelGate管理接口通过独立SLB入口访问，不因此加入应用网关微服务或权限库。
 
-表清单（17）：`mg_model`、`mg_model_credential`、`mg_app`、`mg_app_credential`、`mg_app_model_auth`、`mg_access_rule`、`mg_gateway_config`、`mg_request_payload`、`mg_audit_log`、`mg_service`、`mg_service_credential`、`mg_app_service_auth`、`mg_eval_dataset`、`mg_eval_case`、`mg_eval_task`、`mg_eval_result`、`mg_model_metric_sample`。
+表清单（19）：`mg_model`、`mg_model_credential`、`mg_app`、`mg_app_credential`、`mg_app_model_auth`、`mg_access_rule`、`mg_gateway_config`、`mg_request_payload`、`mg_audit_log`、`mg_service`、`mg_service_credential`、`mg_app_service_auth`、`mg_eval_dataset`、`mg_eval_case`、`mg_eval_task`、`mg_eval_result`、`mg_model_metric_sample`、`mg_model_monitor_config`、`mg_model_monitor_collector_state`。
 
 ## 首次部署：全量
 
@@ -15,6 +15,8 @@
 ## 已有库：增量
 
 报文模型状态在启用采集前执行 [监控样本表 DDL](C:/code/modelgate/sql/upgrade_20261201_ddl_model_monitor.sql)。采集模式与上线步骤见 [报文关联模型监控](C:/code/modelgate/spec/modelgate/21-报文关联模型监控.md)。
+
+页面配置和在线更新在样本表存在后执行 [监控配置增量 DDL](C:/code/modelgate/sql/upgrade_20261201_ddl_model_monitor_config.sql)。此增量同时扩展样本表的周期列并增加配置、采集回执两张表。已有样本保留原值，首次发布会记住启动配置的采集周期。
 
 个人接入上线需先审核 `sql/upgrade_20261112_personal_access.sql`（扩展 `mg_app`），再部署新后端。具体开关、权限与试点步骤见 [17-个人接入与UM用量统计](../../spec/modelgate/17-个人接入与UM用量统计.md)。不要把测试账户或密钥录入生产库。
 

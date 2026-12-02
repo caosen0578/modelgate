@@ -35,11 +35,11 @@ public interface ModelMonitorMapper {
 
     @Options(timeout = 4)
     @Select("""
-            SELECT deployment_id, endpoint_id, sampled_at, status, waiting, running,
+            SELECT deployment_id, endpoint_id, sampled_at, interval_seconds, status, waiting, running,
                    first_token_p95_ms, first_token_buckets
               FROM mg_model_metric_sample
              WHERE deployment_id = #{deploymentId} AND sampled_at >= #{start} AND sampled_at <= #{end}
-             ORDER BY sampled_at, endpoint_id LIMIT #{limit}
+             ORDER BY sampled_at DESC, endpoint_id LIMIT #{limit}
             """)
     List<ModelMetricSampleEntity> samples(@Param("deploymentId") String deploymentId, @Param("start") long start,
                                           @Param("end") long end, @Param("limit") int limit);

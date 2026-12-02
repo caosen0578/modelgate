@@ -25,7 +25,7 @@ public final class ModelMonitorAggregation {
     }
 
     public Series aggregate(ModelMonitorSettings.Deployment deployment, List<ModelMetricSampleEntity> rows,
-                            long from, long intervalMs) {
+                            long from, long legacyIntervalMs) {
         Map<Long, Map<String, ModelMetricSampleEntity>> frames = new TreeMap<>();
         for (var row : rows) {
             frames.computeIfAbsent(row.getSampledAt(), ignored -> new HashMap<>()).put(row.getEndpointId(), row);
@@ -36,10 +36,13 @@ public final class ModelMonitorAggregation {
         int expected = (int) deployment.endpoints().stream().map(ModelMonitorSettings.Endpoint::coverage).distinct().count();
         Map<String, Histogram> previous = new HashMap<>();
         long previousFrame = Long.MIN_VALUE;
+        long previousInterval = legacyIntervalMs;
         for (var frame : frames.entrySet()) {
             long time = frame.getKey();
-            if (previousFrame >= from && time - previousFrame > intervalMs * 2) {
-                long gap = previousFrame + intervalMs;
+            long intervalMs = frame.getValue().values().stream().map(ModelMetricSampleEntity::getIntervalSeconds)
+                    .filter(java.util.Objects::nonNull).findFirst().map(seconds -> seconds * 1000L).orElse(legacyIntervalMs);
+            if (previousFrame >= from && time - previousFrame > Math.max(intervalMs, previousInterval) * 2) {
+                long gap = previousFrame + previousInterval;
                 total.add(empty(gap, "MISSING"));
                 endpointPoints.values().forEach(points -> points.add(empty(gap, "MISSING")));
             }
@@ -58,6 +61,7 @@ public final class ModelMonitorAggregation {
                 total.add(combine(time, coverage.values().stream().toList(), available, expected));
             }
             previousFrame = time;
+            previousInterval = intervalMs;
         }
         var endpoints = deployment.endpoints().stream().map(endpoint ->
                 new EndpointTrend(endpoint.id(), endpoint.name(), endpoint.coverage(), endpointPoints.get(endpoint.id()))).toList();
@@ -71,8 +75,8 @@ public final class ModelMonitorAggregation {
             return new Observation(empty(time, row == null ? "MISSING" : row.getStatus()), Map.of());
         }
         Map<Double, Long> counts = buckets(row.getFirstTokenBuckets());
-        Histogram prior = previous.put(endpoint, new Histogram(time, counts));
-        Map<Double, Long> delta = prior == null || time - prior.time() > intervalMs * 2
+        Histogram prior = previous.put(endpoint, new Histogram(time, intervalMs, counts));
+        Map<Double, Long> delta = prior == null || prior.intervalMs() != intervalMs || time - prior.time() > intervalMs * 2
                 ? Map.of() : increments(prior.buckets(), counts);
         Double p95 = percentile(delta);
         return new Observation(new Point(time, "OK", asLong(row.getWaiting()), asLong(row.getRunning()),
@@ -166,7 +170,7 @@ public final class ModelMonitorAggregation {
         return new Point(time, status, null, null, null, null, 0, 0, 0, 0);
     }
 
-    private record Histogram(long time, Map<Double, Long> buckets) {}
+    private record Histogram(long time, long intervalMs, Map<Double, Long> buckets) {}
     private record Observation(Point point, Map<Double, Long> delta) {}
     public record Series(int expectedCoverage, List<Point> points, List<EndpointTrend> endpoints) {}
 }

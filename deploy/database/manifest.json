@@ -19,7 +19,9 @@
     "mg_eval_case",
     "mg_eval_task",
     "mg_eval_result",
-    "mg_model_metric_sample"
+    "mg_model_metric_sample",
+    "mg_model_monitor_config",
+    "mg_model_monitor_collector_state"
   ],
   "fullInstall": [
     "sql/modelgate_schema.sql"
@@ -49,7 +51,8 @@
     "sql/repair_20261117_codebuddy_usage_identity.sql",
     "sql/upgrade_20261117_model_evaluation.sql",
     "sql/upgrade_20261118_evaluation_samples.sql",
-    "sql/upgrade_20261201_ddl_model_monitor.sql"
+    "sql/upgrade_20261201_ddl_model_monitor.sql",
+    "sql/upgrade_20261201_ddl_model_monitor_config.sql"
   ],
   "readOnlyExternal": null,
   "sourceRoot": "src/main/java",

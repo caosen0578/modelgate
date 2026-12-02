@@ -10,8 +10,6 @@ import com.pab.ficc.ibp.modelgate.server.mapper.ModelMonitorMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelMonitorMapper.GatewayObservation;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelMonitorMapper.PayloadContext;
 import com.pab.ficc.ibp.modelgate.server.service.AppScopeResolver;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -25,28 +23,29 @@ import java.util.TreeMap;
 
 /** 授权后的报文定位、部署关联与有界指标读取都在管理侧执行。 */
 @Service
-@Slf4j
 public class ModelMonitorQueryService {
     private static final long MARGIN_MS = Duration.ofMinutes(5).toMillis();
     private static final long MAX_WINDOW_MS = Duration.ofMinutes(40).toMillis();
-    private static final int MAX_SAMPLE_ROWS = 3000;
+    private static final int MAX_SAMPLE_ROWS = 3400;
     private static final int MAX_AUDIT_ROWS = 2000;
 
     private final ModelMonitorMapper mapper;
     private final AppScopeResolver scopeResolver;
     private final ModelMonitorAggregation aggregation;
-    private final ModelMonitorSettings settings;
+    private final ModelMonitorConfigurationService configuration;
 
     public ModelMonitorQueryService(ModelMonitorMapper mapper, AppScopeResolver scopeResolver,
-                                    ObjectMapper json, Environment environment) {
+                                    ObjectMapper json, ModelMonitorConfigurationService configuration) {
         this.mapper = mapper;
         this.scopeResolver = scopeResolver;
         aggregation = new ModelMonitorAggregation(json);
-        settings = load(environment);
+        this.configuration = configuration;
     }
 
     public ModelMonitorView lookup(long id, String um, boolean current) {
-        if (settings == null) return ModelMonitorView.empty("CONFIG_ERROR", null, null, 0, 0);
+        var snapshot = configuration.current();
+        if (snapshot == null || snapshot.legacyInvalid()) return ModelMonitorView.empty("CONFIG_ERROR", null, null, 0, 0);
+        var settings = snapshot.settings();
         if (!settings.enabled()) return ModelMonitorView.empty("DISABLED", null, null, 0, 0);
         PayloadContext payload = um == null
                 ? mapper.applicationPayload(id)
@@ -70,27 +69,29 @@ public class ModelMonitorQueryService {
             if (settings.deployments().stream().anyMatch(item -> item.modelId().equals(payload.modelId()))) {
                 return ModelMonitorView.empty("DEPLOYMENT_UNKNOWN", request, null, start, end);
             }
-            return gatewayOnly(payload, request, start, end, zone);
+            return gatewayOnly(payload, request, start, end, zone, settings.intervalSeconds() * 1000L);
         }
 
         long intervalMs = settings.intervalSeconds() * 1000L;
+        long legacyIntervalMs = snapshot.configuration().legacyIntervalSeconds() * 1000L;
         var group = deployment.get();
-        var rows = mapper.samples(group.id(), Math.max(group.fromMs(), start - 2 * intervalMs),
+        // 为窗口开头的直方图增量补读上一帧，覆盖历史周期的最长间隔。
+        var rows = mapper.samples(group.id(), Math.max(group.fromMs(), start - Duration.ofMinutes(10).toMillis()),
                 Math.min(end, group.untilMs() - 1), MAX_SAMPLE_ROWS + 1);
         boolean limited = rows.size() > MAX_SAMPLE_ROWS;
-        var series = aggregation.aggregate(group, limited ? rows.subList(0, MAX_SAMPLE_ROWS) : rows, start, intervalMs);
+        var series = aggregation.aggregate(group, limited ? rows.subList(0, MAX_SAMPLE_ROWS) : rows, start, legacyIntervalMs);
         var points = series.points();
         boolean stale = current && !points.isEmpty() && now - points.get(points.size() - 1).timeMs() > intervalMs * 2;
         return new ModelMonitorView(points.isEmpty() ? "NO_SAMPLES" : "READY", request, group.name(),
                 start, end, stale, limited, series.expectedCoverage(), points, series.endpoints());
     }
 
-    private ModelMonitorView gatewayOnly(PayloadContext payload, RequestInfo request, long start, long end, ZoneId zone) {
+    private ModelMonitorView gatewayOnly(PayloadContext payload, RequestInfo request, long start, long end, ZoneId zone,
+                                         long intervalMs) {
         var audit = mapper.auditObservations(payload.appId(), payload.modelId(), date(start, zone), date(end, zone),
                 MAX_AUDIT_ROWS + 1);
         boolean limited = audit.size() > MAX_AUDIT_ROWS;
         Map<Long, List<GatewayObservation>> bySlot = new TreeMap<>();
-        long intervalMs = settings.intervalSeconds() * 1000L;
         for (var row : limited ? audit.subList(0, MAX_AUDIT_ROWS) : audit) {
             long epoch = row.createTime().atZone(zone).toInstant().toEpochMilli();
             long slot = Math.floorDiv(epoch, intervalMs) * intervalMs;
@@ -117,13 +118,4 @@ public class ModelMonitorQueryService {
         return LocalDateTime.ofInstant(Instant.ofEpochMilli(epoch), zone);
     }
 
-    /** 监控配置错误只在标签内报告，使网关继续正常启动。 */
-    private static ModelMonitorSettings load(Environment environment) {
-        try {
-            return ModelMonitorSettings.load(environment);
-        } catch (RuntimeException error) {
-            log.warn("[ModelMonitor] 监控配置无效，已隔离指标查询，异常类型={}", error.getClass().getSimpleName());
-            return null;
-        }
-    }
 }

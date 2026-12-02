@@ -10,6 +10,8 @@ public class ModelMetricSampleEntity {
     private String deploymentId;
     private String endpointId;
     private long sampledAt;
+    /** 历史样本未记录周期时，通过首次迁移保留的原周期解释。 */
+    private Integer intervalSeconds;
     private String status;
     private Integer waiting;
     private Integer running;
