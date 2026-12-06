@@ -4,11 +4,13 @@ import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
 import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AuditQueryBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.UsageQueryBO;
+import com.pab.ficc.ibp.modelgate.server.domain.vo.HomeOverviewVO;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.UsageReportViews;
 import com.pab.ficc.ibp.modelgate.server.common.AdminScheduler;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.AuditLogEntity;
 import com.pab.ficc.ibp.modelgate.server.mapper.AuditLogMapper;
 import com.pab.ficc.ibp.modelgate.server.service.AuditQueryService;
+import com.pab.ficc.ibp.modelgate.server.service.HomeOverviewService;
 import com.pab.ficc.ibp.modelgate.server.service.UsageStatsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -42,6 +44,19 @@ public class UsageStatsController {
     private final AuditLogMapper auditLogMapper;
     private final AuditQueryService auditQueryService;
     private final UsageStatsService usageStatsService;
+    private final HomeOverviewService homeOverviewService;
+
+    @Operation(summary = "首页运行总览（最近 30 个完整上海自然日及前期对比）")
+    @GetMapping(UrlConstant.HOME_OVERVIEW)
+    public Mono<Result<HomeOverviewVO>> homeOverview(ServerHttpResponse response) {
+        // 浏览器和代理不缓存响应。服务内部缓存聚合结果，行内网关仍逐请求验权。
+        response.getHeaders().setCacheControl(CacheControl.noStore());
+        return Mono.fromCallable(homeOverviewService::homeOverview)
+                // 历史审计聚合只能占用管理面专用小池，不能与业务转发共享 boundedElastic。
+                .subscribeOn(AdminScheduler.get())
+                .timeout(AdminScheduler.REQUEST_TIMEOUT)
+                .map(Result::success);
+    }
 
     @GetMapping("/model-usage")
     public Mono<Result<UsageReportViews.Report<UsageReportViews.Model>>> modelUsage(UsageQueryBO query) {

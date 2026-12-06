@@ -7,6 +7,8 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 
@@ -32,6 +34,9 @@ public interface UsageStatsMapper {
             """;
     String SYSTEM_APPS = "(SELECT DISTINCT app_id FROM mg_app WHERE subject_type = 'SYSTEM') s ON s.app_id = a.app_id ";
     String TOTAL_TOKENS = "SUM(COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0))";
+    String HOME_SCOPE = """
+            WHERE a.traffic_type = 'model' AND a.model_id IS NOT NULL AND a.model_id != ''
+            """;
     String CODEBUDDY_APP = """
             <choose>
               <when test="!codeBuddyApps.isEmpty()">
@@ -84,6 +89,76 @@ public interface UsageStatsMapper {
             """ + SYSTEM_APPS + MODEL_FILTERS + "</script>")
     PreviousTotals previousTotals(@Param("q") UsageQueryBO query);
 
+    /**
+     * 首页最近 30 个完整自然日及紧邻前 30 日的汇总。
+     *
+     * <p>一次扫描 60 日窗口，同时算出两段数据，避免首页为四个卡片重复扫描审计表。
+     * 模型用量范围与本 Mapper 其它模型统计一致；只有 activeApplications 额外限定为
+     * {@code mg_app.subject_type=SYSTEM}，个人接入仍计入请求数和 Token，但不冒充系统应用。
+     */
+    @Select("""
+            SELECT
+              COALESCE(SUM(CASE WHEN a.create_time >= #{currentStart} THEN 1 ELSE 0 END), 0)
+                AS current_requests,
+              COALESCE(SUM(CASE WHEN a.create_time >= #{currentStart}
+                THEN COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0) ELSE 0 END), 0)
+                AS current_tokens,
+              COUNT(DISTINCT CASE WHEN a.create_time >= #{currentStart} THEN s.app_id ELSE NULL END)
+                AS current_active_applications,
+              COALESCE(SUM(CASE WHEN a.create_time >= #{currentStart} AND a.http_status < 400
+                THEN 1 ELSE 0 END), 0) AS current_successful_requests,
+              COALESCE(SUM(CASE WHEN a.create_time < #{currentStart} THEN 1 ELSE 0 END), 0)
+                AS previous_requests,
+              COALESCE(SUM(CASE WHEN a.create_time < #{currentStart}
+                THEN COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0) ELSE 0 END), 0)
+                AS previous_tokens,
+              COUNT(DISTINCT CASE WHEN a.create_time < #{currentStart} THEN s.app_id ELSE NULL END)
+                AS previous_active_applications,
+              COALESCE(SUM(CASE WHEN a.create_time < #{currentStart} AND a.http_status < 400
+                THEN 1 ELSE 0 END), 0) AS previous_successful_requests
+            FROM mg_audit_log a
+            LEFT JOIN (SELECT DISTINCT app_id FROM mg_app WHERE subject_type = 'SYSTEM') s
+              ON s.app_id = a.app_id
+            """ + HOME_SCOPE + """
+              AND a.create_time >= #{previousStart} AND a.create_time < #{endExclusive}
+            LIMIT 1
+            """)
+    HomeOverviewTotals homeOverviewTotals(@Param("previousStart") LocalDateTime previousStart,
+                                          @Param("currentStart") LocalDateTime currentStart,
+                                          @Param("endExclusive") LocalDateTime endExclusive);
+
+    /** 首页 30 日趋势只返回有审计的日期；缺失日期由 Service 补零，避免数据库生成日期序列。 */
+    @Select("""
+            SELECT DATE(a.create_time) AS usage_date,
+              COALESCE(SUM(COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0)), 0) AS total_tokens
+            FROM mg_audit_log a
+            """ + HOME_SCOPE + """
+              AND a.create_time >= #{start} AND a.create_time < #{endExclusive}
+            GROUP BY DATE(a.create_time)
+            ORDER BY usage_date
+            LIMIT 30
+            """)
+    List<HomeDailyTokens> homeDailyTokens(@Param("start") LocalDateTime start,
+                                          @Param("endExclusive") LocalDateTime endExclusive);
+
+    /**
+     * 首页仅取 Token 前三的模型。模型已删除或历史 ID 已不存在时仍保留该组，展示名回退 modelId。
+     */
+    @Select("""
+            SELECT a.model_id,
+              COALESCE(NULLIF(TRIM(MAX(m.model_name)), ''), a.model_id) AS model_name,
+              COALESCE(SUM(COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0)), 0) AS total_tokens
+            FROM mg_audit_log a
+            LEFT JOIN mg_model m ON m.model_id = a.model_id AND m.is_del = '0'
+            """ + HOME_SCOPE + """
+              AND a.create_time >= #{start} AND a.create_time < #{endExclusive}
+            GROUP BY a.model_id
+            ORDER BY total_tokens DESC, a.model_id
+            LIMIT 3
+            """)
+    List<HomeModelTokens> homeTopModels(@Param("start") LocalDateTime start,
+                                        @Param("endExclusive") LocalDateTime endExclusive);
+
     @Select("<script>SELECT a.model_id, p.person_um, a.codebuddy_user_id, " + AMOUNTS + """
              FROM mg_audit_log a
              LEFT JOIN mg_app p ON p.id = (
@@ -105,6 +180,14 @@ public interface UsageStatsMapper {
 
     record ApplicationTotals(String appId, long tokens, long activeApplications) {}
     record PreviousTotals(long requests, long tokens, long activeCount, long activeApplications) {}
+
+    record HomeOverviewTotals(long currentRequests, long currentTokens, long currentActiveApplications,
+                              long currentSuccessfulRequests, long previousRequests, long previousTokens,
+                              long previousActiveApplications, long previousSuccessfulRequests) {}
+
+    record HomeDailyTokens(LocalDate usageDate, long totalTokens) {}
+
+    record HomeModelTokens(String modelId, String modelName, long totalTokens) {}
 
     record ModelTotals(String modelId, long requests, long inputTokens, long outputTokens,
                        long upstreamTokens, long estimatedTokens, long missingTokenRequests) {

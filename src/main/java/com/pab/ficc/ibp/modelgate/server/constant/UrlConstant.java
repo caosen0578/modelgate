@@ -136,6 +136,8 @@ public interface UrlConstant {
     /** 管理面对话测试：服务端用库中模型凭证直连上游，密钥不出服务端 */
     String CHAT_TEST    = "/chat/test";
     String USAGE        = "/usage";
+    /** 首页运行总览；固定最近 30 个完整自然日，不接受任意范围参数。 */
+    String HOME_OVERVIEW = "/home-overview";
     /** 功能自身的配置回显（如报文记录的保留期/清理时间），供页面展示"数据能查多久" */
     String META         = "/meta";
     /** 报文回放：把留档的那一发请求重新打给上游 */

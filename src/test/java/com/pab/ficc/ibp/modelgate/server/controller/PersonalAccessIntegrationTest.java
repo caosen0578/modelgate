@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -284,6 +285,39 @@ class PersonalAccessIntegrationTest {
             jdbc.update("DELETE FROM mg_audit_log WHERE trace_id = ?", trace);
             jdbc.update("DELETE FROM mg_app WHERE app_id = ?", personal);
             for (String app : apps) jdbc.update("DELETE FROM mg_app WHERE app_id = ?", app);
+        }
+    }
+
+    @Test
+    void readsHomeOverviewFromAuditWithoutCachingHttpResponse() throws Exception {
+        var jdbc = new JdbcTemplate(dataSource);
+        String trace = UUID.randomUUID().toString();
+        String model = "mgqa-home-" + trace;
+        var date = LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(1).atTime(12, 0);
+        try {
+            jdbc.update("""
+                    INSERT INTO mg_audit_log
+                        (trace_id, app_id, model_id, create_time, input_tokens, output_tokens, token_source, http_status, traffic_type)
+                    VALUES (?, '95731', ?, ?, 1000000, 200000, 'estimated', 200, 'model'),
+                           (?, '95731', ?, ?, 4000000, 0, 'usage', 200, 'service')
+                    """, trace, model, date, trace, model, date);
+
+            var overview = json(client().get().uri("/modelgate/stats/home-overview").exchange()
+                    .expectStatus().isOk().expectHeader().valueEquals("Cache-Control", "no-store"));
+            assertEquals(30, overview.path("daily").size());
+            assertEquals(overview.path("startDate").asText(), overview.path("daily").get(0).path("date").asText());
+            assertEquals(overview.path("endDate").asText(), overview.path("daily").get(29).path("date").asText());
+            assertTrue(overview.path("models").size() <= 3);
+            assertEquals(model, overview.path("models").get(0).path("modelName").asText());
+            assertEquals(1200000L, overview.path("models").get(0).path("totalTokens").asLong());
+            assertTrue(overview.path("totals").path("successfulRequests").asLong() >= 1);
+            long dailyTokens = 0L;
+            for (JsonNode day : overview.path("daily")) {
+                dailyTokens += day.path("totalTokens").asLong();
+            }
+            assertEquals(dailyTokens, overview.path("totals").path("totalTokens").asLong());
+        } finally {
+            jdbc.update("DELETE FROM mg_audit_log WHERE trace_id = ?", trace);
         }
     }
 
@@ -843,7 +877,7 @@ class PersonalAccessIntegrationTest {
             PersonalAccessController.class, AppController.class, CredentialController.class, ModelAuthController.class,
             ServiceAuthController.class, AccessRuleController.class, AuditLogController.class, UsageStatsController.class,
             GatewayConfigController.class, AuditQueryService.class, PayloadController.class, PayloadService.class,
-            UsageStatsService.class,
+            UsageStatsService.class, HomeOverviewService.class,
             GlobalExceptionHandler.class, TraceWebFilter.class, TraceFilter.class, CredentialAuthFilter.class,
             AppAccessControlFilter.class, BodyParseFilter.class, ModelAuthFilter.class, QuotaFilter.class,
             PayloadCaptureFilter.class, ModelRouteFilter.class,
