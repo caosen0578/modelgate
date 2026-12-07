@@ -228,80 +228,54 @@ management:
       show-details: when_authorized
 
 # ===== Resilience4j 熔断器 =====
-# 熔断器保护上游 AI 服务：当失败率或慢调用率超过阈值时快速拒绝请求，
-# 避免大量请求堆积打爆上游，待上游恢复后自动重新接入。
-# 状态流转：CLOSED（正常）→ OPEN（熔断）→ HALF_OPEN（探测）→ CLOSED（恢复）
+# 模型请求与通用服务请求分别统计。HTTP 5xx、链路异常及适配器识别的上游错误计入失败。
+# 状态依次为 CLOSED（正常通行）、OPEN（快速返回 503）、HALF_OPEN（限量探测）。
+# 生效需同时开启启动参数 modelgate.circuit-breaker.enabled 和「网关配置」中的 circuit.breaker.enabled。
 resilience4j:
   circuitbreaker:
-    # ===== 通用服务（/svc/**）的熔断配置模板 =====
-    # 服务侧按 serviceId 各自一个熔断器实例（名字 svc:xxx），全部取这套配置。
-    # CircuitBreakerFilter.resolveCircuitBreaker 用 registry.circuitBreaker(name, "serviceUpstream") 取。
-    #
-    # 与 modelUpstream 分开而不是共用：模型上游是 LLM，慢是常态；服务上游是普通业务系统，
-    # 失败率的含义也不同。但**慢调用熔断同样关闭**——理由完全一样，见 modelUpstream 那段：
-    # 服务侧同样有 SSE 长流（harness / agent 都是），而 CircuitBreakerFilter 量的是
-    # 响应体写完的时长，一条正常的长流会被记成一次超长调用。
     configs:
+      # 通用服务（/svc/**）的模板。每个 serviceId 使用独立的熔断器实例。
       serviceUpstream:
-        slidingWindowType: COUNT_BASED
-        slidingWindowSize: 20
-        failureRateThreshold: 50
-        slowCallRateThreshold: 100
-        slowCallDurationThreshold: 24h
-        # 比模型侧短：普通业务系统恢复通常比 LLM 快，30s 后就可以探一次
-        waitDurationInOpenState: 30s
-        permittedNumberOfCallsInHalfOpenState: 5
-        automaticTransitionFromOpenToHalfOpenEnabled: true
+        slidingWindowType: COUNT_BASED                    # 按完成的调用次数滚动统计。
+        slidingWindowSize: 20                             # 统计最近 20 次，本配置收满 20 次才判定。
+        failureRateThreshold: 50                          # 失败率达到 50% 时触发熔断。
+        slowCallRateThreshold: 100                         # 慢调用率达到 100% 时触发慢调用熔断。
+        slowCallDurationThreshold: 24h                     # 单次耗时超过 24 小时才计为慢调用，避免正常 SSE 被误判。
+        waitDurationInOpenState: 30s                       # OPEN 冷却 30 秒后允许半开探测。
+        permittedNumberOfCallsInHalfOpenState: 5           # 半开最多放行 5 次，收满结果后按失败率和慢调用率判定。
+        automaticTransitionFromOpenToHalfOpenEnabled: true # 冷却到期自动进入半开，探测使用后续实际请求。
     instances:
+      # 模型业务流量使用当前网关进程内的一个共享熔断器实例。
       modelUpstream:
-        # 滑动窗口类型：COUNT_BASED=按请求次数统计（取最近 N 次）
-        slidingWindowType: COUNT_BASED
-        # 统计最近 20 次请求，窗口满后才计算失败率（避免冷启动时少量失败误触发）
-        slidingWindowSize: 20
-        # 失败率阈值：20 次里失败 ≥ 50% 触发熔断
-        failureRateThreshold: 50
-        # ===== 慢调用熔断：已刻意关闭（2026-08-26）=====
-        # 【为什么关掉】本网关的上游是 LLM，"跑得久"是正常业务形态而不是故障：
-        #   常规请求 30~180s，复杂问题实测可跑满 20 分钟才返回 [DONE]。
-        #   而 CircuitBreakerFilter(order=-50) 包在 NettyWriteResponseFilter(order=-1) 外层，
-        #   它量的是**响应体全部写回客户端**的时长 —— 一条 1200s 的**正常**流会被记成
-        #   一次"耗时 1200 秒的调用"。旧配置 slowCallRateThreshold: 90 + 180s 的后果是：
-        #   最近 20 次里有 18 次超过 180s 就 OPEN，把正常业务判成上游故障、用 503 拒绝真实流量。
-        #   （起算门槛不是默认的 100 次：CircuitBreakerMetrics 构造器对 COUNT_BASED 做
-        #    Math.min(minimumNumberOfCalls, slidingWindowSize) = min(100,20) = 20。）
-        #
-        # 【为什么不是直接删掉这两行】删了会退回默认值 slowCallRateThreshold=100 +
-        #   slowCallDurationThreshold=60s。而判定是 `slowCallRate >= slowCallRateThreshold`
-        #   （CircuitBreakerMetrics.checkIfThresholdsExceeded，字节码 fcmpl/iflt），
-        #   本项目几乎每一次调用都超过 60s ⇒ 慢调用率正好 100% ⇒ 100>=100 成立 ⇒ 照样熔断，
-        #   比现在还糟。resilience4j 没有"关闭慢调用"的开关，
-        #   **唯一可靠的关法是把判定时长设成任何调用都到不了的值**，让慢调用率恒为 0。
-        slowCallRateThreshold: 100
-        slowCallDurationThreshold: 24h
-        # 上游真故障仍然熔断，靠的是上面的 failureRateThreshold（5xx / 连接异常），
-        # 那才真正对应"上游坏了"。慢 ≠ 坏，这是本段配置的全部要点。
-        # 熔断冷却时间：OPEN 状态持续 60s 后进入 HALF_OPEN 探测（LLM 恢复通常需要时间）
-        waitDurationInOpenState: 60s
-        # 半开探测请求数：放行 5 个探测请求，全部成功才恢复 CLOSED
-        permittedNumberOfCallsInHalfOpenState: 5
-        # 冷却到期后自动切换到 HALF_OPEN，无需等下一个请求触发
-        automaticTransitionFromOpenToHalfOpenEnabled: true
+        slidingWindowType: COUNT_BASED                    # 按完成的调用次数滚动统计。
+        slidingWindowSize: 20                             # 统计最近 20 次，本配置收满 20 次才判定。
+        failureRateThreshold: 50                          # 失败率达到 50% 时触发熔断。
+        # 调用耗时统计到响应体写完。配置 24 小时是为了排除正常长流对慢调用率的影响。
+        # 省略时长会使用组件默认的 60 秒，长流集中出现时可能导致慢调用率达到阈值。
+        slowCallRateThreshold: 100                         # 慢调用率达到 100% 时触发慢调用熔断。
+        slowCallDurationThreshold: 24h                     # 单次耗时超过 24 小时才计为慢调用。
+        waitDurationInOpenState: 60s                       # OPEN 冷却 60 秒后允许半开探测。
+        permittedNumberOfCallsInHalfOpenState: 5           # 半开最多放行 5 次，收满结果后按阈值恢复或重新熔断。
+        automaticTransitionFromOpenToHalfOpenEnabled: true # 冷却到期自动进入半开，探测使用后续实际请求。
 
-# ===== ModelGate 自定义配置（Apollo 热更新以下所有项） =====
+# ===== ModelGate 自定义配置 =====
+# 下列参数由本应用启动时加载，修改后随应用重启生效。
 modelgate:
+  # 模型评测后台任务及样本容量。
   evaluation:
-    enabled: ${MODELGATE_EVALUATION_ENABLED:true}
-    worker-slots: 2
-    poll-ms: 1000
-    max-cases: 200
-    max-sample-bytes: 4194304
-    max-dataset-bytes: 67108864
-    max-response-bytes: 4194304
-    max-concurrency: 4
+    enabled: ${MODELGATE_EVALUATION_ENABLED:true} # 开启本实例的评测后台调度，含任务领取和租约续期。
+    worker-slots: 2                              # 本实例同时执行的评测样本数上限，所有评测任务共用。
+    poll-ms: 1000                                # 上轮评测调度结束到下轮开始的间隔，单位毫秒。
+    max-cases: 200                               # 单次导入样本、批量选取报文的条数上限。
+    max-sample-bytes: 4194304                     # 单条样本的 UTF-8 数据上限，单位字节，当前 4 MiB。
+    max-dataset-bytes: 67108864                   # 评测集样本合计的数据上限，单位字节，当前 64 MiB。
+    max-response-bytes: 4194304                   # 单条评测的原始响应及适配后响应各自的缓冲上限，单位字节。
+    max-concurrency: 4                            # 创建单个评测任务时允许设置的最大并发样本数。
   personal-access:
-    # 个人接入默认关闭。完成数据库增量和管理权限配置后可启用。
+    # 个人接入管理及个人 Key 鉴权开关。本文件开启，缺省时关闭。启用前完成表结构和权限配置。
     enabled: true
-    # 逗号分隔的 SLB / Ingress 对端 IP 或 CIDR。仅这些代理可转发 X-Forwarded-For。
+    # 个人接入识别客户端来源时信任的 SLB / Ingress 对端 IP 或 CIDR，逗号分隔。
+    # 直接连接的代理命中时才解析 X-Forwarded-For，留空时使用连接对端 IP。
     trusted-proxies: "${MODELGATE_PERSONAL_ACCESS_TRUSTED_PROXIES:}"
 
   # 【已移除】modelgate.upstream.url
@@ -319,20 +293,15 @@ modelgate:
   # AdminAuthFilter 已删除，管理面 /modelgate/** 改由内网逐接口鉴权体系承担，
   # 本进程不再对管理接口做任何身份校验。详见 spec/modelgate/05-边界限制与禁止规则.md。
 
-  # 审计日志：每次 API 调用写一条记录，enabled/db-write 可独立开关用于故障时降级
-  # enabled=false：完全关闭审计
-  # db-write=false：跳过 DB 写入（DB 故障时降级，月度 Token 累计仍正常）
+  # 审计日志及月度 Token 计数。
   audit:
-    enabled: true                  # 是否开启审计日志
-    db-write: true                 # 是否写入 MySQL audit_log 表
-    buffer-size: 200000            # 内存队列最大条数，满时丢弃并打 WARN
-    flush-interval-ms: 2000        # 批量写入间隔（毫秒），每次最多写 5000 条
-    retention-days: 90             # 日志保留天数，超期由 AuditCleanupService 删除
-    cleanup-cron: "0 0 2 * * ?"   # 清理任务 cron，默认每天凌晨 2 点
+    enabled: true                  # 审计采集开关。关闭时停止入队，同时停止对新请求累计月度 Token。
+    db-write: true                 # 写入 mg_audit_log。单独关闭此项时，入队及 Redis 月度 Token 累计仍执行。
+    buffer-size: 200000            # 审计队列容量（条），写库重试队列同容量。入队满时丢弃新记录并告警。
+    flush-interval-ms: 2000        # 单轮完成后再等待的时间（毫秒），每轮最多消费 5000 条新记录。
+    retention-days: 90             # 审计保留天数，清理按 mg_audit_log.create_time 判断。
+    cleanup-cron: "0 0 2 * * ?"   # 审计清理计划，按应用调度时区每天 02:00 执行。
 
-  # ===== 请求/响应报文留档 =====
-  # 记录哪些请求由「接入系统 → 模型授权」页上的开关逐条控制（mg_app_model_auth.payload_log_enabled）；
-  # 此处是全局参数与总开关。报文只写 mg_request_payload，Token 统计始终走 mg_audit_log 不受影响。
   # ===== 容器平台探测端点 =====
   # 路径由行内容器平台约定：/actuator/detection/{running,available,shutdown}，不可更改。
   detection:
@@ -359,13 +328,16 @@ modelgate:
     #     · 会重启容器       → 保持 true，改为要求平台在调 /shutdown 之后等 N 分钟再发 SIGTERM
     available-always-200: true
 
+  # ===== 请求/响应报文留档 =====
+  # 全局开关开启后，模型流量按接入应用或接入用户的模型授权决定是否留档，通用服务按服务配置决定。
+  # 报文写入 mg_request_payload，模型用量随审计记录写入 mg_audit_log。
   payload-log:
-    enabled: true                  # 全局总开关。授权级开关控制"记哪些"，本开关是磁盘告警时的一键止血手段
-    buffer-size: 20000             # 内存队列条数。报文体积远大于审计记录，取审计的 1/10 控制堆占用；满时丢弃并打 WARN（绝不阻塞业务）
-    batch-size: 200                # 单批落库条数。报文含 LONGTEXT，批次过大会撑爆 max_allowed_packet
-    flush-interval-ms: 2000        # 消费端刷盘间隔（毫秒）；SSE 拼接与 JSON 解析都在这个线程做，与业务链路隔离
-    retention-days: 90              # 保留天数。刻意远短于审计的 90 天——报文单行体积是审计的几十到上千倍
-    cleanup-cron: "0 30 2 * * ?"  # 清理 cron，错开审计清理（2:00）避免同时抢 IO
+    enabled: true                  # 报文留档全局开关。关闭时仍保留响应解析所需的数据供审计计算 Token。
+    buffer-size: 20000             # 报文内存队列容量（条），满时丢弃新记录并告警。
+    batch-size: 200                # 单批报文落库条数。调大时要考虑单条报文体积及数据库 max_allowed_packet。
+    flush-interval-ms: 2000        # 上轮报文消费结束到下轮开始的间隔，单位毫秒。
+    retention-days: 90             # 源报文保留天数，清理按 mg_request_payload.create_time 判断，缺省时为 7 天。
+    cleanup-cron: "0 30 2 * * ?"  # 报文清理计划，按应用调度时区每天 02:30 执行。
     # 内存保护阈值（字节，默认 64MB）。按决策不限制存储大小，但内存缓冲必须有保险丝：
     # 上游异常吐出超大响应时若无上限会吃光堆内存触发 OOM，那是全部请求一起挂。
     # 达到阈值只停止本条采集并标记 truncated，转发完全不受影响。设为 0 表示不设防（不建议）。
@@ -373,8 +345,8 @@ modelgate:
     # 按管理排障要求采集全部入站请求头，包括 Authorization/Cookie/API Key/Token/JWT/签名等凭证字段。
     # 数据以明文进入 mg_request_payload；必须限制管理面/数据库权限，并依赖报文保留期及时清理。
     # 请求线程只做有界复制，JSON 序列化在消费线程执行；以下保险丝避免异常 Header 放大堆占用。
-    request-header-max-value-chars: 8192
-    request-headers-max-total-chars: 16384
+    request-header-max-value-chars: 8192   # 单个请求头名称对应的值上限，单位字符。多值合并后按上限截断。
+    request-headers-max-total-chars: 16384 # 单条请求采集的请求头名称和值合计上限，单位字符。
 
   # 模型凭证加密密钥：用于加密存储在 MySQL 中的 AK/SK 等敏感凭证
   # 必须为 64 位十六进制字符（= 32 字节 AES-256 密钥；生成方法见 10-部署与运维手册 §2.1）；为空时加密功能不可用。
@@ -384,12 +356,11 @@ modelgate:
   crypto:
     key: 6d6f64656c676174652d6c6f63616c2d6465762d6165733235362d6b65792121
 
-  # 默认限流配置（每个 appId 的兜底 QPS，单独授权的 appId+modelId 可在 mg_app_model_auth 表覆盖此值）
-  # codebuddy 场景：用户操作间隔长（编码思考约 3~5 分钟），单用户连续触发 QPS 不高
+  # 业务请求缺少 modelId 或 serviceId 时，以 appId 为维度执行兜底限流。
+  # 识别到模型或服务后，按相应的授权配置计算配额。
   rate-limit:
-    default-rate: 5    # 每秒最大请求数（秒级滑动窗口，Redis INCR 原子计数；内网禁用 Lua，不再走 EVAL）
-    # 【已移除】default-burst —— RateLimitService 用的是滑动窗口，算法里根本没有"突发容量"这个概念，
-    # 该配置从未被读取；留着会让人以为调它能放宽瞬时并发。
+    default-rate: 5    # 单应用每自然秒允许的请求数，使用 Redis INCR 计数。小于等于 0 时跳过兜底限流。
+    # 【已移除】default-burst。兜底限流以每自然秒的 default-rate 为准。
 
 # ===== Redis（jedis 直连，见 RedisConfig）=====
 redis:
