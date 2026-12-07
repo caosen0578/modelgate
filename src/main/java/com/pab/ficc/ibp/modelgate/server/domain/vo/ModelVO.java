@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.domain.vo;
 
+import com.pab.ficc.ibp.modelgate.server.common.SseHeartbeatSettings;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import lombok.Data;
@@ -15,6 +16,10 @@ public class ModelVO {
     private String        modelType;
     private String        apiSpec;
     private String        responseMode;
+    /** 是否开启模型业务 SSE 心跳。 */
+    private Boolean       sseHeartbeatEnabled;
+    /** 下行空闲心跳间隔，单位秒。 */
+    private Integer       sseHeartbeatIntervalSeconds;
     private Integer       configVersion;
     private String        adapterConfig;
     private String        upstreamUrl;
@@ -53,6 +58,9 @@ public class ModelVO {
         vo.modelType    = e.getModelType();
         vo.apiSpec      = e.getApiSpec();
         vo.responseMode = e.getResponseMode() == null ? "PASSTHROUGH" : e.getResponseMode();
+        vo.sseHeartbeatEnabled = Boolean.TRUE.equals(e.getSseHeartbeatEnabled());
+        vo.sseHeartbeatIntervalSeconds = e.getSseHeartbeatIntervalSeconds() == null
+                ? SseHeartbeatSettings.DEFAULT_INTERVAL_SECONDS : e.getSseHeartbeatIntervalSeconds();
         vo.configVersion = e.getConfigVersion() == null ? 1 : e.getConfigVersion();
         vo.adapterConfig = e.getAdapterConfig();
         vo.upstreamUrl  = e.getUpstreamUrl();

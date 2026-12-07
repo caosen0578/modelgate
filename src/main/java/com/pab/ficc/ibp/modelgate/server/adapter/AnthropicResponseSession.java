@@ -150,7 +150,12 @@ final class AnthropicResponseSession implements ResponseSession {
                             reason = finishReason(src.path("delta").path("stop_reason").asText()); telemetry.finish(reason);
                         }
                     }
-                    case "message_stop" -> { stopped = true; output.add("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8)); continue; }
+                    case "message_stop" -> {
+                        stopped = true;
+                        telemetry.markStreamTerminal();
+                        output.add("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
                     case "error" -> {
                         output.add(sse(error(src))); stopped = true;
                         output.add("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8)); continue;

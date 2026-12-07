@@ -7,6 +7,7 @@ import com.pab.ficc.ibp.modelgate.server.adapter.ProviderModelConfig;
 import com.pab.ficc.ibp.modelgate.server.cache.GatewayCacheManager;
 import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
+import com.pab.ficc.ibp.modelgate.server.common.SseHeartbeatSettings;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.pab.ficc.ibp.modelgate.server.crypto.CryptoService;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.ModelQueryBO;
@@ -87,6 +88,11 @@ public class ModelService {
 
     @Transactional(transactionManager = "tdsqlTransactionManager", rollbackFor = Exception.class)
     public ModelInstanceEntity create(ModelInstanceEntity model, ModelCredentialEntity credential) {
+        SseHeartbeatSettings.validateIntervalSeconds(model.getSseHeartbeatIntervalSeconds());
+        model.setSseHeartbeatEnabled(Boolean.TRUE.equals(model.getSseHeartbeatEnabled()));
+        if (model.getSseHeartbeatIntervalSeconds() == null) {
+            model.setSseHeartbeatIntervalSeconds(SseHeartbeatSettings.DEFAULT_INTERVAL_SECONDS);
+        }
         providerRequestPipeline.validateForSave(model, credential);
         boolean exists = modelMapper.exists(
                 new LambdaQueryWrapper<ModelInstanceEntity>().eq(ModelInstanceEntity::getModelId, model.getModelId()));
@@ -162,6 +168,8 @@ public class ModelService {
     @Transactional(transactionManager = "tdsqlTransactionManager", rollbackFor = Exception.class)
     public ModelInstanceEntity update(String modelId, ModelInstanceEntity updates,
                                       ModelCredentialEntity credential, String newModelId) {
+        // 两个可选字段保持 null 时，沿用 MyBatis-Plus 的非空更新策略，兼容旧版管理页。
+        SseHeartbeatSettings.validateIntervalSeconds(updates.getSseHeartbeatIntervalSeconds());
         ModelInstanceEntity stored = findByModelId(modelId);
         // 校验更新后的有效配置，缺省字段沿用数据库值；不修改缓存中的对象。
         var effective = new ModelInstanceEntity();

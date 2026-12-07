@@ -114,19 +114,33 @@ public class PayloadCaptureFilter implements GlobalFilter, Ordered {
                             }
                             capture(exchange, holder[0], dataBuffer);
                         });
-                return super.writeWith(flux);
+                var heartbeat = SseHeartbeatWriter.forResponse(exchange, getHeaders());
+                return heartbeat == null ? super.writeWith(flux)
+                        : writeWithHeartbeat(heartbeat, flux);
             }
 
             @Override
             public Mono<Void> writeAndFlushWith(Publisher<? extends Publisher<? extends DataBuffer>> body) {
                 // 网络块不等于帧；保留上游的 flush 分组，只在各 inner publisher 上旁路采集。
-                return super.writeAndFlushWith(Flux.from(body).map(group -> Flux.from(group).doOnNext(buffer -> {
+                var captured = Flux.from(body).map(group -> Flux.from(group).doOnNext(buffer -> {
                     if (holder[0] == null) {
                         holder[0] = newCapture(exchange);
                         exchange.getAttributes().put(ATTR_RESPONSE_BYTES, holder[0]);
                     }
                     capture(exchange, holder[0], buffer);
-                })));
+                }));
+                var heartbeat = SseHeartbeatWriter.forResponse(exchange, getHeaders());
+                if (heartbeat == null) {
+                    return super.writeAndFlushWith(captured);
+                }
+                // SCG/适配器的每个数据块及时 flush；关闭预取，避免缓存持有 Netty buffer 的分组。
+                return writeWithHeartbeat(heartbeat, captured.concatMap(Flux::from, 0));
+            }
+
+            private Mono<Void> writeWithHeartbeat(SseHeartbeatWriter heartbeat, Flux<? extends DataBuffer> captured) {
+                var observed = captured.doOnError(error -> exchange.getAttributes().putIfAbsent("mg.errorMsg",
+                        "模型 SSE 出流失败: " + error.getClass().getSimpleName()));
+                return super.writeAndFlushWith(heartbeat.write(observed).map(Mono::just));
             }
         };
     }

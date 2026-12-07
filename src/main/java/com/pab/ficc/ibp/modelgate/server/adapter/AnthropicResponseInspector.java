@@ -16,6 +16,7 @@ final class AnthropicResponseInspector implements ResponseInspector {
         inspectJson(event.data().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
     private void inspect(JsonNode root) {
+        if ("message_stop".equals(root.path("type").asText())) telemetry.markStreamTerminal();
         if (root.has("error")) telemetry.error(root.path("error").path("type").asText("upstream_error"));
         JsonNode usage = root.has("message") ? root.path("message").path("usage") : root.path("usage");
         if (usage.has("input_tokens") || usage.has("output_tokens"))

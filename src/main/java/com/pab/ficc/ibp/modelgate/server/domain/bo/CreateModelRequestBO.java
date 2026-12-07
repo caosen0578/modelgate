@@ -1,10 +1,13 @@
 package com.pab.ficc.ibp.modelgate.server.domain.bo;
 
+import com.pab.ficc.ibp.modelgate.server.common.SseHeartbeatSettings;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import lombok.Data;
 
 import jakarta.validation.constraints.NotBlank;
+
+import java.math.BigDecimal;
 
 @Data
 public class CreateModelRequestBO {
@@ -15,6 +18,10 @@ public class CreateModelRequestBO {
     private String  modelType    = "chat";
     private String  apiSpec      = "openai";
     private String responseMode = "PASSTHROUGH";
+    /** 是否为该模型开启业务 SSE 心跳。 */
+    private Boolean sseHeartbeatEnabled;
+    /** 下行空闲间隔，单位秒。 */
+    private BigDecimal sseHeartbeatIntervalSeconds;
     private Integer configVersion = 1;
     private String adapterConfig;
     @NotBlank private String upstreamUrl;
@@ -38,6 +45,8 @@ public class CreateModelRequestBO {
         m.setModelType(modelType != null ? modelType : "chat");
         m.setApiSpec(apiSpec != null ? apiSpec : "openai");
         m.setResponseMode(responseMode);
+        m.setSseHeartbeatEnabled(sseHeartbeatEnabled);
+        m.setSseHeartbeatIntervalSeconds(SseHeartbeatSettings.parseIntervalSeconds(sseHeartbeatIntervalSeconds));
         m.setConfigVersion(configVersion);
         m.setAdapterConfig(adapterConfig);
         m.setUpstreamUrl(upstreamUrl);

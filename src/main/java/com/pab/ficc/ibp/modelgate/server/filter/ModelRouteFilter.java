@@ -10,6 +10,7 @@ import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.pab.ficc.ibp.modelgate.server.common.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import com.pab.ficc.ibp.modelgate.server.service.ModelService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -137,7 +138,7 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
                     return requestPipeline.prepare(result.get(), credential.orElse(null), exchange.getRequest().getMethod(),
                         com.pab.ficc.ibp.modelgate.server.common.ApplicationPaths.uri(exchange.getRequest()), exchange.getRequest().getHeaders(), bodyBytes,
                         start == null ? -1 : start, end == null ? -1 : end)
-                        .flatMap(call -> applyRoute(exchange, chain, call, modelId));
+                        .flatMap(call -> applyRoute(exchange, chain, call, result.get()));
                 });
         }).onErrorResume(BusinessException.class, e -> {
             if (exchange.getResponse().isCommitted()) return Mono.error(e);
@@ -174,7 +175,7 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
     }
 
     private Mono<Void> applyRoute(ServerWebExchange exchange, GatewayFilterChain chain,
-                                  ProviderRequestPipeline.PreparedCall call, String modelId) {
+                                  ProviderRequestPipeline.PreparedCall call, ModelInstanceEntity model) {
         {
             var info = call.request();
             URI upstreamUri = info.uri();
@@ -198,7 +199,7 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
             }
             exchange.getAttributes().put(ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR, upstreamUri);
             // 转发目标是排查"请求到底打去了哪"的关键信息；DEBUG 级，生产默认关闭
-            log.debug("[ModelRoute] 转发: modelId={}, upstream={}", modelId, upstreamUri);
+            log.debug("[ModelRoute] 转发: modelId={}, upstream={}", model.getModelId(), upstreamUri);
 
             // 用 ServerHttpRequestDecorator 将新的 body 和 headers 重新注入请求链
             // 必须通过 decorator 而非直接修改，因为 ServerHttpRequest 是不可变对象
@@ -242,6 +243,8 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
                 }
             };
 
+            // 出站前固定本次请求的模型配置和时间。等待上游响应头也计入保活窗口。
+            SseHeartbeatWriter.startIfEnabled(exchange, model);
             return chain.filter(exchange.mutate().request(mutatedRequest)
                 .response(new ProviderResponseDecorator(exchange, call)).build());
         }

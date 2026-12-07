@@ -987,6 +987,19 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
             <span class="hint">存量模型默认原生响应；不改变客户端请求格式。</span>
           </div>
           <div class="form-group">
+            <label for="m_sseHeartbeatEnabled">SSE 心跳</label>
+            <select id="m_sseHeartbeatEnabled" onchange="onSseHeartbeatChange()">
+              <option value="false">关闭</option>
+              <option value="true">开启</option>
+            </select>
+            <span class="hint">收到上游成功的 SSE 响应头后按空闲间隔保活，自上游请求发起起算，最长 600 秒。</span>
+          </div>
+          <div class="form-group" id="m_sseHeartbeatIntervalGroup" style="display:none">
+            <label for="m_sseHeartbeatIntervalSeconds">心跳间隔（秒）</label>
+            <input type="number" id="m_sseHeartbeatIntervalSeconds" min="1" max="90" step="1" value="30"/>
+            <span class="hint">默认 30 秒，为入口 SLB 的 120 秒空闲时限预留余量。</span>
+          </div>
+          <div class="form-group">
             <label>上游鉴权类型</label>
             <select id="m_authType" onchange="onAuthTypeChange()">
               <option value="api_key">api_key（Bearer Token）</option>
@@ -2926,6 +2939,7 @@ async function viewModel(modelId){
               : `默认 ${upstreamPathDefault(m.apiSpec, m.modelType)}`), !!m.upstreamPath)}
       ${viewRow('API 规范', m.apiSpec)}
       ${viewRow('客户端响应格式', m.responseMode==='OPENAI_COMPATIBLE'?'OpenAI 兼容响应':'原生响应（透传）')}
+      ${viewRow('SSE 心跳', m.sseHeartbeatEnabled ? `开启，每 ${m.sseHeartbeatIntervalSeconds ?? 30} 秒空闲保活，最长 600 秒` : '关闭')}
       ${viewRow('管理测试超时参考', m.timeoutMs!=null?`${m.timeoutMs} ms`:'')}
       ${viewRow('上游鉴权类型', AUTH_TYPE_LABEL[m.authType] || m.authType)}
       ${viewRow('Access Key', m.accessKey, true)}
@@ -3037,6 +3051,8 @@ async function openModelModal(modelId=null){
     $('m_upstreamPath').value = m.upstreamPath||'';
     $('m_apiSpec').value = m.apiSpec||'openai';
     $('m_responseMode').value = m.responseMode||'PASSTHROUGH';
+    $('m_sseHeartbeatEnabled').value = String(m.sseHeartbeatEnabled === true);
+    $('m_sseHeartbeatIntervalSeconds').value = m.sseHeartbeatIntervalSeconds ?? 30;
     $('m_timeoutMs').value = m.timeoutMs||30000;
     $('m_authType').value = m.authType||'api_key';
     $('m_defaultParams').value = m.defaultParams||'';
@@ -3056,6 +3072,8 @@ async function openModelModal(modelId=null){
     $('m_modelType').value = 'chat';
     $('m_apiSpec').value = 'openai';
     $('m_responseMode').value = 'PASSTHROUGH';
+    $('m_sseHeartbeatEnabled').value = 'false';
+    $('m_sseHeartbeatIntervalSeconds').value = 30;
     $('m_authType').value = 'api_key';
     // 复位密钥状态，避免沿用上一次编辑弹窗留下的"已配置"标记
     setSecretKeyState(false);
@@ -3063,7 +3081,12 @@ async function openModelModal(modelId=null){
   goStep(1);
   onAuthTypeChange();
   onApiSpecChange();
+  onSseHeartbeatChange();
   openModal('modelModal');
+}
+
+function onSseHeartbeatChange(){
+  $('m_sseHeartbeatIntervalGroup').style.display = $('m_sseHeartbeatEnabled').value === 'true' ? '' : 'none';
 }
 
 async function submitModel(){
@@ -3075,6 +3098,7 @@ async function submitModel(){
     modelType:     $('m_modelType').value,
     apiSpec:       $('m_apiSpec').value,
     responseMode:  $('m_responseMode').value,
+    sseHeartbeatEnabled: $('m_sseHeartbeatEnabled').value === 'true',
     configVersion: modelAdapterCatalog.find(a=>a.adapterId===$('m_apiSpec').value)?.configVersion||1,
     upstreamUrl:   $('m_upstreamUrl').value.trim(),
     upstreamPath:  $('m_upstreamPath').value.trim(),
@@ -3090,6 +3114,14 @@ async function submitModel(){
     }
   };
   if(!body.modelId||!body.modelName||!body.upstreamUrl){ toast('模型 ID、名称、上游地址不能为空','error'); return; }
+  const interval = $('m_sseHeartbeatIntervalSeconds').valueAsNumber;
+  const validInterval = Number.isInteger(interval) && interval >= 1 && interval <= 90;
+  if(body.sseHeartbeatEnabled && !validInterval){
+    toast('SSE 心跳间隔须为 1～90 秒整数','error');
+    goStep(2);
+    return;
+  }
+  if(validInterval) body.sseHeartbeatIntervalSeconds = interval;
   const configError = modelParamConfigError(body);
   if(configError){
     toast(configError,'error');

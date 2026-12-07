@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS mg_model (
     model_type     VARCHAR(32)  NOT NULL DEFAULT 'chat'           COMMENT '模型类型：chat|embedding|image|audio',
     api_spec       VARCHAR(64)  NOT NULL DEFAULT 'openai'         COMMENT '适配器 ID，能力以 provider-adapters 目录为准',
     response_mode  VARCHAR(32)  NOT NULL DEFAULT 'PASSTHROUGH'    COMMENT 'PASSTHROUGH 原生响应；OPENAI_COMPATIBLE OpenAI 兼容响应',
+    sse_heartbeat_enabled TINYINT(1) NOT NULL DEFAULT 0            COMMENT '模型业务 SSE 心跳开关：0 关闭，1 开启',
+    sse_heartbeat_interval_seconds INT NOT NULL DEFAULT 30       COMMENT '下行空闲心跳间隔（秒，1～90）',
     config_version INT          NOT NULL DEFAULT 1               COMMENT '适配器配置版本',
     adapter_config TEXT                                          COMMENT '非机密协议配置 JSON；当前四适配器只接受空对象',
     upstream_url   VARCHAR(512) NOT NULL                          COMMENT '上游模型服务请求地址（协议+域名+端口，不含接口路径）',

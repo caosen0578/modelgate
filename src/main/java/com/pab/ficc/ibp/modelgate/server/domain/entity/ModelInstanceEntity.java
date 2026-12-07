@@ -32,6 +32,10 @@ public class ModelInstanceEntity {
     private String modelType;
     private String apiSpec;
     private String responseMode;
+    /** 模型业务 SSE 下行保活开关。 */
+    private Boolean sseHeartbeatEnabled;
+    /** 下行空闲多少秒后发送心跳。 */
+    private Integer sseHeartbeatIntervalSeconds;
     private Integer configVersion;
     private String adapterConfig;
     private String upstreamUrl;

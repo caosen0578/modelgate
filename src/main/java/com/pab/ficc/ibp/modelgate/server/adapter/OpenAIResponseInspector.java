@@ -8,11 +8,22 @@ final class OpenAIResponseInspector implements ResponseInspector {
     private final ResponseTelemetry telemetry = new ResponseTelemetry();
     OpenAIResponseInspector(ObjectMapper mapper) { this.mapper = mapper; }
     @Override public ResponseTelemetry telemetry() { return telemetry; }
-    @Override public void inspectEvent(SseFrameDecoder.Frame event) { inspectJson(event.data().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+    @Override public void inspectEvent(SseFrameDecoder.Frame event) {
+        if ("[DONE]".equals(event.data())) {
+            telemetry.markStreamTerminal();
+            return;
+        }
+        inspectJson(event.data().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
     @Override public void inspectJson(byte[] bytes) {
         try {
             JsonNode node = mapper.readTree(bytes);
             if (node.has("error")) telemetry.error(node.path("error").path("code").asText("upstream_error"));
+            // Responses API 的结束信号独立于 Chat Completions 的 [DONE]。
+            switch (node.path("type").asText()) {
+                case "response.completed", "response.failed", "response.incomplete" -> telemetry.markStreamTerminal();
+                default -> { }
+            }
             JsonNode usage = node.has("response") ? node.path("response").path("usage") : node.path("usage");
             if (usage.has("prompt_tokens") || usage.has("completion_tokens"))
                 telemetry.usage(usage.has("prompt_tokens") ? usage.path("prompt_tokens").asInt() : null,

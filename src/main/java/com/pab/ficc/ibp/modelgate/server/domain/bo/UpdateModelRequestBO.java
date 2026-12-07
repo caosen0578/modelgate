@@ -1,10 +1,13 @@
 package com.pab.ficc.ibp.modelgate.server.domain.bo;
 
+import com.pab.ficc.ibp.modelgate.server.common.SseHeartbeatSettings;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import lombok.Data;
 
 import jakarta.validation.constraints.NotBlank;
+
+import java.math.BigDecimal;
 
 @Data
 public class UpdateModelRequestBO {
@@ -15,6 +18,10 @@ public class UpdateModelRequestBO {
     private String  modelType;
     private String  apiSpec;
     private String responseMode;
+    /** 缺省时保留模型现有的心跳开关。 */
+    private Boolean sseHeartbeatEnabled;
+    /** 下行空闲间隔，单位秒。缺省时保留已保存的间隔。 */
+    private BigDecimal sseHeartbeatIntervalSeconds;
     private Integer configVersion;
     private String adapterConfig;
     @NotBlank private String upstreamUrl;
@@ -52,6 +59,8 @@ public class UpdateModelRequestBO {
         m.setModelType(modelType);
         m.setApiSpec(apiSpec);
         m.setResponseMode(responseMode);
+        m.setSseHeartbeatEnabled(sseHeartbeatEnabled);
+        m.setSseHeartbeatIntervalSeconds(SseHeartbeatSettings.parseIntervalSeconds(sseHeartbeatIntervalSeconds));
         m.setConfigVersion(configVersion);
         m.setAdapterConfig(adapterConfig);
         m.setUpstreamUrl(upstreamUrl);
