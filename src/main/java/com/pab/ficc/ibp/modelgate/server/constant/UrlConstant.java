@@ -85,7 +85,10 @@ public interface UrlConstant {
     String PAYLOAD_MODEL_STATUS = "/model-status";
     /** 查询指定 UM 的个人报文关联的模型部署指标。 */
     String PAYLOAD_PERSONAL_MODEL_STATUS = "/personal/model-status";
+    /** 模型评测管理入口。 */
     String MG_EVALUATION  = "/evaluation";
+    /** 调用选定模型，对一次评测结果生成独立评分。 */
+    String EVALUATION_MODEL_SCORE = "/model-score";
 
     /** 明确列举内部资源；绝不能用空 BASE + '/'，否则全部业务路径会被免鉴权。 */
     java.util.List<String> MANAGE_PATHS = java.util.List.of(MG_MODELS, MG_SERVICES,

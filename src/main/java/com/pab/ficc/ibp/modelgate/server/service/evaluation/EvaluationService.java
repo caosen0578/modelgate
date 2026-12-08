@@ -291,19 +291,27 @@ public class EvaluationService {
         return task;
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> results(String taskId, String status, String verdict, int page, int size) {
         store.one("SELECT id FROM mg_eval_task WHERE id=?", taskId);
         String where = " FROM mg_eval_result r JOIN mg_eval_case c ON c.id=r.case_id WHERE r.task_id=? AND "
                 + EvaluationStore.LATEST + " AND (?='' OR r.status=?) AND (?='' OR r.verdict=?)";
-        return store.page("SELECT r.id,r.case_id,c.payload_id,c.ordinal_no,c.difficulty,c.title,r.attempt,r.status,r.verdict,r.score,r.note,"
+        var resultPage = store.page("SELECT r.id,r.case_id,c.payload_id,c.ordinal_no,c.difficulty,c.title,r.attempt,r.status,r.verdict,r.score,r.note,"
+                        + "r.model_score_json AS model_score,"
                         + "r.started_time,r.finished_time,r.http_status,r.latency_ms,r.input_tokens,r.output_tokens,r.token_source,r.response_complete"
                         + where + " ORDER BY c.ordinal_no",
                 "SELECT COUNT(*)" + where, page, size, taskId, status, status, verdict, verdict);
+        var items = (List<Map<String, Object>>) resultPage.get("items");
+        items.forEach(row -> store.decode(row, "modelScore"));
+        return resultPage;
     }
 
     public Map<String, Object> result(String id) {
         var result = store.one("SELECT * FROM mg_eval_result WHERE id=?", id);
-        store.decode(result, "responseJson");
+        result.remove("modelScoreOwner");
+        result.remove("modelScoreLeaseUntil");
+        result.put("modelScore", result.remove("modelScoreJson"));
+        store.decode(result, "responseJson", "modelScore");
         result.put("sample", caseDetail(String.valueOf(result.get("caseId"))));
         result.put("history", store.rows("SELECT id,attempt,status,started_time,finished_time FROM mg_eval_result WHERE task_id=? AND case_id=? ORDER BY attempt",
                 result.get("taskId"), result.get("caseId")));

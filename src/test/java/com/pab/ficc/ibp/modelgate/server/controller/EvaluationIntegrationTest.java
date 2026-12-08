@@ -1,8 +1,10 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pab.ficc.ibp.modelgate.server.service.ModelService;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.PayloadDetailVO;
+import com.pab.ficc.ibp.modelgate.server.service.ModelService;
+import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationExcel;
+import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationModelScoring;
 import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationRunner;
 import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationService;
 import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationStore;
@@ -15,15 +17,19 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "spring.config.location=classpath:/personal-access/sandbox.properties")
 @Import({EvaluationController.class, EvaluationStore.class, EvaluationService.class, EvaluationRunner.class,
-        com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationExcel.class})
+        EvaluationExcel.class, EvaluationModelScoring.class})
 class EvaluationIntegrationTest {
     private static final String BASE = "/modelgate/evaluation";
     @LocalServerPort int port;
@@ -219,6 +225,98 @@ class EvaluationIntegrationTest {
         } finally {
             upstreamStream.disposeNow();
             jdbc.update("DELETE FROM mg_model WHERE model_id=?", modelId);
+        }
+    }
+
+    @Test
+    void modelScoringPersistsSeparatelyAndKeepsLastScoreOnFailure() throws Exception {
+        var answer = new AtomicReference<>("{\"score\":0,\"reason\":\"回答遗漏关键条件\"}");
+        var sent = new AtomicReference<String>();
+        var calls = new AtomicInteger();
+        var judge = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) ->
+                request.receive().aggregate().asString(StandardCharsets.UTF_8).flatMap(body -> {
+                    sent.set(body);
+                    calls.incrementAndGet();
+                    String reply = store.json(Map.of("choices", List.of(Map.of("index", 0,
+                                    "message", Map.of("role", "assistant", "content", answer.get()), "finish_reason", "stop")),
+                            "usage", Map.of("prompt_tokens", 21, "completion_tokens", 8)));
+                    return response.header("Content-Type", "application/json")
+                            .sendString(Mono.just(reply), StandardCharsets.UTF_8).then();
+                })).bindNow();
+        var jdbc = new JdbcTemplate(source);
+        String model = "judge-" + UUID.randomUUID().toString().substring(0, 8);
+        String dataset = null;
+        String task = null;
+        try {
+            jdbc.update("INSERT INTO mg_model(model_id,model_name,provider,upstream_url) VALUES(?,?,?,?)",
+                    model, "评分测试模型", "openai", "http://127.0.0.1:" + judge.port());
+            var sample = Map.of("referenceText", "参考回答", "request", Map.of("messages", List.of(
+                    Map.of("role", "user", "content", List.of(Map.of("type", "text", "text", "评分测试问题")))),
+                    "metadata", Map.of("storageOnly", "not-forwarded")));
+            dataset = value(client().post().uri(BASE + "/import-dataset")
+                    .bodyValue(Map.of("name", "评分集", "cases", List.of(sample))).exchange().expectStatus().isOk());
+            task = value(client().post().uri(BASE + "/create-task")
+                    .bodyValue(Map.of("name", "评分测试", "datasetId", dataset, "modelId", model))
+                    .exchange().expectStatus().isOk());
+            String result = String.valueOf(store.claim(task, "worker", 45).get("id"));
+            var grading = Map.of("resultId", result, "modelId", model);
+            client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isBadRequest()
+                    .expectBody().jsonPath("$.resultMessage").value(org.hamcrest.Matchers.containsString("完整文本"));
+            assertEquals(0, calls.get());
+
+            store.finish(task, result, "worker", "SUCCESS", new EvaluationRunner.Outcome(
+                    "SUCCESS", 200, 20, "raw-only-marker", "候选回答", 11, 4, "usage", "stop", true, "完成"));
+            client().post().uri(BASE + "/score").bodyValue(Map.of("resultId", result, "verdict", "PASS", "score", 91, "note", "人工已确认"))
+                    .exchange().expectStatus().isOk();
+            client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.score").isEqualTo(0)
+                    .jsonPath("$.data.modelId").isEqualTo(model)
+                    .jsonPath("$.data.scoredAt").isNotEmpty()
+                    .jsonPath("$.data.inputTokens").isEqualTo(21)
+                    .jsonPath("$.data.outputTokens").isEqualTo(8);
+            assertTrue(sent.get().contains("评分测试问题"));
+            assertTrue(sent.get().contains("参考回答"));
+            assertTrue(sent.get().contains("候选回答"));
+            assertFalse(sent.get().contains("not-forwarded"));
+            assertFalse(sent.get().contains("raw-only-marker"));
+
+            answer.set("{\"score\":101,\"reason\":\"超出范围\"}");
+            client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isBadRequest()
+                    .expectBody().jsonPath("$.resultMessage").value(org.hamcrest.Matchers.containsString("0–100"));
+            client().get().uri(BASE + "/result?id=" + result).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.score").isEqualTo(91)
+                    .jsonPath("$.data.verdict").isEqualTo("PASS")
+                    .jsonPath("$.data.note").isEqualTo("人工已确认")
+                    .jsonPath("$.data.modelScore.score").isEqualTo(0)
+                    .jsonPath("$.data.modelScoreOwner").doesNotHaveJsonPath();
+            client().get().uri(BASE + "/results?taskId=" + task).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.items[0].modelScore.reason").isEqualTo("回答遗漏关键条件");
+            client().get().uri(BASE + "/export?taskId=" + task).exchange().expectStatus().isOk().expectBody(String.class)
+                    .value(csv -> assertTrue(csv.contains("模型评分") && csv.contains("回答遗漏关键条件")));
+            client().get().uri(BASE + "/export?taskId=" + task + "&format=jsonl").exchange().expectStatus().isOk()
+                    .expectBody(String.class).value(jsonl -> assertTrue(jsonl.contains("\"modelScore\":") && jsonl.contains("人工已确认")));
+
+            assertNull(store.one("SELECT model_score_owner FROM mg_eval_result WHERE id=?", result).get("modelScoreOwner"));
+            store.update("UPDATE mg_eval_result SET model_score_owner=?,model_score_lease_until=? WHERE id=?",
+                    "other-node", LocalDateTime.now().plusMinutes(1), result);
+            client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isBadRequest()
+                    .expectBody().jsonPath("$.resultMessage").value(org.hamcrest.Matchers.containsString("正在评分"));
+            assertEquals(2, calls.get());
+            store.update("UPDATE mg_eval_result SET model_score_lease_until=? WHERE id=?", LocalDateTime.now().minusSeconds(1), result);
+            answer.set("```json\n{\"score\":100,\"reason\":\"回答完整\"}\n```");
+            client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.score").isEqualTo(100);
+        } finally {
+            if (task != null) {
+                jdbc.update("DELETE FROM mg_eval_result WHERE task_id=?", task);
+                jdbc.update("DELETE FROM mg_eval_task WHERE id=?", task);
+            }
+            if (dataset != null) {
+                jdbc.update("DELETE FROM mg_eval_case WHERE dataset_id=?", dataset);
+                jdbc.update("DELETE FROM mg_eval_dataset WHERE id=?", dataset);
+            }
+            jdbc.update("DELETE FROM mg_model WHERE model_id=?", model);
+            judge.disposeNow();
         }
     }
 

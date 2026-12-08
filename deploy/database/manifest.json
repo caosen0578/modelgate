@@ -53,7 +53,8 @@
     "sql/upgrade_20261118_evaluation_samples.sql",
     "sql/upgrade_20261201_ddl_model_monitor.sql",
     "sql/upgrade_20261201_ddl_model_monitor_config.sql",
-    "sql/upgrade_20261206_ddl_model_sse_heartbeat.sql"
+    "sql/upgrade_20261206_ddl_model_sse_heartbeat.sql",
+    "sql/upgrade_20261207_ddl_evaluation_model_score.sql"
   ],
   "readOnlyExternal": null,
   "sourceRoot": "src/main/java",

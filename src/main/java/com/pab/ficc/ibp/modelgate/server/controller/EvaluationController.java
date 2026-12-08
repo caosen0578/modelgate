@@ -4,8 +4,9 @@ import com.pab.ficc.ibp.modelgate.server.common.AdminScheduler;
 import com.pab.ficc.ibp.modelgate.server.common.RecordCsv;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
 import com.pab.ficc.ibp.modelgate.server.domain.Result;
-import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationService;
 import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationExcel;
+import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationModelScoring;
+import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationService;
 import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationStore;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.CacheControl;
@@ -37,9 +38,14 @@ public class EvaluationController {
     private final EvaluationService service;
     private final EvaluationStore store;
     private final EvaluationExcel excel;
+    private final EvaluationModelScoring modelScoring;
 
-    public EvaluationController(EvaluationService service, EvaluationStore store, EvaluationExcel excel) {
-        this.service = service; this.store = store; this.excel = excel;
+    public EvaluationController(EvaluationService service, EvaluationStore store, EvaluationExcel excel,
+                                EvaluationModelScoring modelScoring) {
+        this.service = service;
+        this.store = store;
+        this.excel = excel;
+        this.modelScoring = modelScoring;
     }
 
     @ModelAttribute
@@ -178,6 +184,11 @@ public class EvaluationController {
         return read(() -> { service.score(input); return null; });
     }
 
+    @PostMapping(UrlConstant.EVALUATION_MODEL_SCORE)
+    public Mono<Result<EvaluationModelScoring.Score>> modelScore(@RequestBody EvaluationModelScoring.Input input) {
+        return modelScoring.score(input).map(Result::success);
+    }
+
     @GetMapping("/export")
     public Mono<ResponseEntity<Flux<byte[]>>> export(@RequestParam("taskId") String taskId,
             @RequestParam(value="format",defaultValue="csv") String format) {
@@ -198,16 +209,25 @@ public class EvaluationController {
                         .headers(h -> h.setContentDisposition(ContentDisposition.attachment().filename("evaluation.jsonl").build()))
                         .body(lines);
             }
-            return RecordCsv.response("evaluation.csv", "样本,标题,难度,次数,状态,判定,评分,耗时毫秒,输入 Token,输出 Token,Token 来源,完整,评语",
-                    before -> store.rows("SELECT r.id,r.attempt,r.status,r.verdict,r.score,r.note,r.latency_ms,"
+            return RecordCsv.response("evaluation.csv", "样本,标题,难度,次数,状态,判定,评分,耗时毫秒,输入 Token,输出 Token,Token 来源,完整,评语,"
+                            + "模型评分,评分模型 ID,评分模型,模型评语,评分时间,评分输入 Token,评分输出 Token,评分 Token 来源",
+                    before -> store.rows("SELECT r.id,r.attempt,r.status,r.verdict,r.score,r.note,r.latency_ms,r.model_score_json,"
                                     + "r.input_tokens,r.output_tokens,r.token_source,r.response_complete,c.ordinal_no,c.title,c.difficulty "
                                     + "FROM mg_eval_result r JOIN mg_eval_case c ON c.id=r.case_id WHERE r.task_id=? AND "
                                     + EvaluationStore.LATEST + " AND (? IS NULL OR r.id<?) ORDER BY r.id DESC LIMIT 10",
                             taskId, before == null ? null : String.valueOf(before), before == null ? null : String.valueOf(before)),
                     row -> String.valueOf(row.get("id")),
-                    row -> RecordCsv.row(row.get("ordinalNo"), row.get("title"), row.get("difficulty"), row.get("attempt"), row.get("status"), row.get("verdict"),
-                            row.get("score"), row.get("latencyMs"), row.get("inputTokens"),
-                            row.get("outputTokens"), row.get("tokenSource"), row.get("responseComplete"), row.get("note")));
+                    row -> {
+                        var score = row.get("modelScoreJson") == null ? null
+                                : store.read(row.get("modelScoreJson"), EvaluationModelScoring.Score.class);
+                        return RecordCsv.row(row.get("ordinalNo"), row.get("title"), row.get("difficulty"), row.get("attempt"),
+                                row.get("status"), row.get("verdict"), row.get("score"), row.get("latencyMs"),
+                                row.get("inputTokens"), row.get("outputTokens"), row.get("tokenSource"), row.get("responseComplete"),
+                                row.get("note"), score == null ? null : score.score(), score == null ? null : score.modelId(),
+                                score == null ? null : score.modelName(), score == null ? null : score.reason(),
+                                score == null ? null : score.scoredAt(), score == null ? null : score.inputTokens(),
+                                score == null ? null : score.outputTokens(), score == null ? null : score.tokenSource());
+                    });
         }).subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT);
     }
 

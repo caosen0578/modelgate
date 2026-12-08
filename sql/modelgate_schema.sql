@@ -444,12 +444,15 @@ CREATE TABLE IF NOT EXISTS mg_eval_result (
     verdict VARCHAR(16) NOT NULL DEFAULT 'PENDING',
     score INT DEFAULT NULL,
     note TEXT,
+    model_score_json TEXT COMMENT '评分模型、分数、理由、时间及评分调用 Token',
+    model_score_owner VARCHAR(32) DEFAULT NULL COMMENT '在途模型评分的租约标识',
+    model_score_lease_until DATETIME DEFAULT NULL COMMENT '模型评分的租约失效时间',
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     UNIQUE KEY uk_eval_result_attempt (task_id, case_id, attempt),
     KEY idx_eval_result_task (task_id, status),
     KEY idx_eval_result_lease (status, lease_until)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='评测每次执行结果及人工评分';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='评测每次执行结果、人工评分及模型评分';
 
 -- 模型部署监控。采集进程独立写入，按部署和周期读取。
 CREATE TABLE IF NOT EXISTS mg_model_metric_sample (

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.pab.ficc.ibp.modelgate.server.adapter.AdapterResponseContext;
 import com.pab.ficc.ibp.modelgate.server.adapter.ProviderModelConfig;
 import com.pab.ficc.ibp.modelgate.server.adapter.ProviderRequestPipeline;
+import com.pab.ficc.ibp.modelgate.server.adapter.ProviderRequestPipeline.PreparedCall;
 import com.pab.ficc.ibp.modelgate.server.adapter.ResponseMode;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.PayloadDetailVO;
@@ -17,6 +18,7 @@ import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
@@ -66,58 +68,75 @@ public class EvaluationRunner {
             var model = read(task.get("modelSnapshot"), ModelInstanceEntity.class);
             var credential = models.getCredentialForSnapshot(model);
             var overrides = read(task.get("overridesJson"), ObjectNode.class);
+            byte[] request = body(model, sample.getRequestBody(), overrides);
             return pipeline.prepare(model, credential, HttpMethod.POST, URI.create("/v1/chat/completions"),
-                    headers(), body(model, sample.getRequestBody(), overrides), -1, -1)
+                    headers(), request, -1, -1)
                     .publishOn(Schedulers.boundedElastic())
                     .flatMap(call -> {
                         String effective = new String(call.request().body(), StandardCharsets.UTF_8);
                         if (!effective.equals(preparedRequest)) throw EvaluationStore.invalid("最终请求与创建任务时的快照不一致");
                         if (!beforeSend.test(effective)) return Mono.error(new CancellationException("任务已取消"));
-                        var config = call.config();
-                        // 仅对响应解码使用统一格式，原始响应独立保存。
-                        var normalized = new ProviderModelConfig(config.modelId(), config.upstreamModelId(), config.modelType(),
-                                config.adapterId(), config.upstreamUrl(), config.upstreamPath(), ResponseMode.OPENAI_COMPATIBLE,
-                                config.configVersion(), config.adapterConfig());
-                        return client.method(call.request().method()).uri(call.request().uri())
-                                .headers(h -> h.addAll(call.request().headers())).bodyValue(call.request().body())
-                                .exchangeToMono(response -> {
-                                    int status = response.statusCode().value();
-                                    boolean stream = response.headers().contentType().map(type -> type.isCompatibleWith(
-                                            org.springframework.http.MediaType.TEXT_EVENT_STREAM)).orElse(false);
-                                    return DataBufferUtils.join(response.bodyToFlux(DataBuffer.class), maxResponseBytes)
-                                            .map(buffer -> {
-                                                try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes); return bytes; }
-                                                finally { DataBufferUtils.release(buffer); }
-                                            }).defaultIfEmpty(new byte[0]).flatMap(raw -> {
-                                                var session = call.adapter().openResponse(new AdapterResponseContext(normalized,
-                                                        call.operation(), status, response.headers().asHttpHeaders()));
-                                                return DataBufferUtils.join(session.transform(Flux.just(
-                                                                DefaultDataBufferFactory.sharedInstance.wrap(raw)), DefaultDataBufferFactory.sharedInstance),
-                                                                maxResponseBytes)
-                                                        .map(buffer -> {
-                                                            try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes); return bytes; }
-                                                            finally { DataBufferUtils.release(buffer); }
-                                                        }).defaultIfEmpty(new byte[0])
-                                                        .flatMap(bytes -> session.finish().thenReturn(bytes))
-                                                        .map(bytes -> {
-                                                            var parsed = parser.parse(bytes, stream, body(model, sample.getRequestBody(), overrides));
-                                                            var telemetry = session.telemetry();
-                                                            boolean exact = telemetry != null && telemetry.hasUsage();
-                                                            boolean success = status >= 200 && status < 300
-                                                                    && (telemetry == null || telemetry.errorCode() == null);
-                                                            return new Outcome(success ? "SUCCESS" : "FAILED", status, elapsed(started),
-                                                                    new String(raw, StandardCharsets.UTF_8), parsed.responseText(),
-                                                                    exact ? telemetry.inputTokens() : parsed.inputTokens(),
-                                                                    exact ? telemetry.outputTokens() : parsed.outputTokens(),
-                                                                    exact ? "usage" : parsed.tokenSource(), parsed.finishReason(), true,
-                                                                    success ? "执行完成" : "上游状态或协议异常");
-                                                        }).doFinally(signal -> session.close());
-                                            });
-                                });
+                        return exchange(call, request, started);
                     })
                     .timeout(Duration.ofSeconds(((Number) task.get("timeoutSeconds")).longValue()))
                     .onErrorResume(error -> Mono.just(failure(error, elapsed(started))));
         });
+    }
+
+    /** 评分模型沿用评测的适配器和响应解析，调用方在管理线程读取连接凭证。 */
+    Mono<Outcome> judge(ModelInstanceEntity model, ObjectNode payload) {
+        long started = System.nanoTime();
+        var credential = models.getCredentialForSnapshot(model);
+        byte[] request = body(model, payload);
+        return pipeline.prepare(model, credential, HttpMethod.POST, URI.create("/v1/chat/completions"),
+                headers(), request, -1, -1).flatMap(call -> exchange(call, request, started));
+    }
+
+    private Mono<Outcome> exchange(PreparedCall call, byte[] request, long started) {
+        var config = call.config();
+        // 仅对响应解码使用统一格式，原始响应独立保存。
+        var normalized = new ProviderModelConfig(config.modelId(), config.upstreamModelId(), config.modelType(),
+                config.adapterId(), config.upstreamUrl(), config.upstreamPath(), ResponseMode.OPENAI_COMPATIBLE,
+                config.configVersion(), config.adapterConfig());
+        return client.method(call.request().method()).uri(call.request().uri())
+                .headers(h -> h.addAll(call.request().headers())).bodyValue(call.request().body())
+                .exchangeToMono(response -> {
+                    int status = response.statusCode().value();
+                    boolean stream = response.headers().contentType()
+                            .map(type -> type.isCompatibleWith(MediaType.TEXT_EVENT_STREAM)).orElse(false);
+                    return collect(response.bodyToFlux(DataBuffer.class)).flatMap(raw -> {
+                        var session = call.adapter().openResponse(new AdapterResponseContext(normalized,
+                                call.operation(), status, response.headers().asHttpHeaders()));
+                        var buffers = DefaultDataBufferFactory.sharedInstance;
+                        return collect(session.transform(Flux.just(buffers.wrap(raw)), buffers))
+                                .flatMap(bytes -> session.finish().thenReturn(bytes))
+                                .map(bytes -> {
+                                    var parsed = parser.parse(bytes, stream, request);
+                                    var telemetry = session.telemetry();
+                                    boolean exact = telemetry != null && telemetry.hasUsage();
+                                    boolean success = status >= 200 && status < 300
+                                            && (telemetry == null || telemetry.errorCode() == null);
+                                    return new Outcome(success ? "SUCCESS" : "FAILED", status, elapsed(started),
+                                            new String(raw, StandardCharsets.UTF_8), parsed.responseText(),
+                                            exact ? telemetry.inputTokens() : parsed.inputTokens(),
+                                            exact ? telemetry.outputTokens() : parsed.outputTokens(),
+                                            exact ? "usage" : parsed.tokenSource(), parsed.finishReason(), true,
+                                            success ? "执行完成" : "上游状态或协议异常");
+                                }).doFinally(signal -> session.close());
+                    });
+                });
+    }
+
+    private Mono<byte[]> collect(Flux<DataBuffer> body) {
+        return DataBufferUtils.join(body, maxResponseBytes).map(buffer -> {
+            try {
+                byte[] bytes = new byte[buffer.readableByteCount()];
+                buffer.read(bytes);
+                return bytes;
+            } finally {
+                DataBufferUtils.release(buffer);
+            }
+        }).defaultIfEmpty(new byte[0]);
     }
 
     public static Outcome failure(Throwable error, long latency) {
@@ -135,6 +154,10 @@ public class EvaluationRunner {
     private byte[] body(ModelInstanceEntity model, String original, ObjectNode overrides) {
         var node = read(original, ObjectNode.class);
         node.setAll(overrides);
+        return body(model, node);
+    }
+
+    private byte[] body(ModelInstanceEntity model, ObjectNode node) {
         node.put("model", model.getModelId());
         try { return mapper.writeValueAsBytes(node); }
         catch (Exception e) { throw EvaluationStore.invalid("请求体格式不正确"); }
@@ -147,7 +170,7 @@ public class EvaluationRunner {
 
     private static HttpHeaders headers() {
         var headers = new HttpHeaders();
-        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        headers.setContentType(MediaType.APPLICATION_JSON);
         return headers;
     }
 
