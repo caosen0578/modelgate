@@ -128,6 +128,11 @@ public class TraceFilter implements GlobalFilter, Ordered {
                                         totalResponseBytes);
                         if (telemetry != null && telemetry.errorCode() != null) errorMsg = "Provider error: " + telemetry.errorCode();
 
+                        // Netty 开始上游路由后设置该标记，连接失败也属于模型调用。
+                        boolean modelCall = trafficType == TrafficType.MODEL
+                                && org.springframework.cloud.gateway.support.ServerWebExchangeUtils.isAlreadyRouted(exchange);
+                        Boolean callSuccess = modelCall ? signal == reactor.core.publisher.SignalType.ON_COMPLETE
+                                && httpStatus >= 200 && httpStatus < 300 && errorMsg == null : null;
                         String serviceId = exchange.getAttribute(ServiceAuthFilter.ATTR_SERVICE_ID);
                         String trafficTypeCode = trafficType == TrafficType.SERVICE ? "service" : "model";
 
@@ -139,7 +144,8 @@ public class TraceFilter implements GlobalFilter, Ordered {
                                 parsed.inputTokens(), parsed.outputTokens(), parsed.tokenSource(),
                                 errorMsg, traceId, trafficTypeCode, serviceId,
                                 trafficType == TrafficType.SERVICE ? null : codeBuddyUsageIdentity.readUserId(
-                                        appId, exchange.getRequest().getHeaders()));
+                                        appId, exchange.getRequest().getHeaders()),
+                                modelCall ? startMs : null, callSuccess);
 
                         // 报文留档：仅当该 (appId, modelId) 授权行开了开关。
                         // submit 只入队不解析，O(1)，不阻塞

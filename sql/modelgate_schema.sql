@@ -272,6 +272,8 @@ CREATE TABLE IF NOT EXISTS mg_audit_log (
     request_path   VARCHAR(512)                                  COMMENT '请求路径，如 /v1/chat/completions',
     http_status    INT                                           COMMENT '响应 HTTP 状态码',
     latency_ms     INT                                           COMMENT '请求耗时（毫秒）',
+    model_call_started_ms BIGINT DEFAULT NULL                     COMMENT '进入上游转发的模型请求的开始时间（Unix 毫秒）',
+    model_call_success TINYINT(1) DEFAULT NULL                    COMMENT '模型调用结果：1成功、0失败，历史和本地拒绝为空',
     input_tokens   INT           NOT NULL DEFAULT 0              COMMENT '输入 Token 数',
     output_tokens  INT           NOT NULL DEFAULT 0              COMMENT '输出 Token 数',
     token_source   VARCHAR(16)                                   COMMENT 'Token 来源口径：usage=上游精确返回 estimated=本地估算 none=无',

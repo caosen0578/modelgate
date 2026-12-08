@@ -880,6 +880,21 @@ class PersonalAccessIntegrationTest {
             });
             assertEquals(uuid, jdbc.queryForObject("SELECT codebuddy_user_id FROM mg_audit_log WHERE trace_id=? AND app_id=?",
                     String.class, trace, app));
+            assertEquals(Boolean.TRUE, jdbc.queryForObject(
+                    "SELECT model_call_success FROM mg_audit_log WHERE trace_id=?", Boolean.class, trace));
+            assertTrue(jdbc.queryForObject(
+                    "SELECT model_call_started_ms FROM mg_audit_log WHERE trace_id=?", Long.class, trace) > 0);
+            var denied = client().post().uri(CHAT).bodyValue(Map.of("model", model, "messages", List.of()))
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
+            String deniedTrace = denied.getResponseHeaders().getFirst("X-Trace-Id");
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                while (jdbc.queryForObject("SELECT COUNT(*) FROM mg_audit_log WHERE trace_id=?", Integer.class, deniedTrace) == 0) {
+                    audit.flush();
+                    Thread.sleep(50);
+                }
+            });
+            assertNull(jdbc.queryForObject(
+                    "SELECT model_call_success FROM mg_audit_log WHERE trace_id=?", Boolean.class, deniedTrace));
             String rawHeaders = jdbc.queryForObject("SELECT request_headers FROM mg_request_payload WHERE trace_id=?", String.class, trace);
             var headerFields = mapper.readTree(rawHeaders).fields();
             String recorded = null;

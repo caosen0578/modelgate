@@ -36,6 +36,10 @@ public class AuditLogEntity {
     private String requestPath;
     private Integer httpStatus;
     private Integer latencyMs;
+    /** 实际进入上游转发的模型请求的开始时间。历史记录与本地拒绝为空。 */
+    private Long modelCallStartedMs;
+    /** 实际模型调用是否正常完成。历史记录与本地拒绝为空。 */
+    private Boolean modelCallSuccess;
     private Integer inputTokens;
     private Integer outputTokens;
 
