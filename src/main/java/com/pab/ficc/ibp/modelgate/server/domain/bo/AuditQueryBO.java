@@ -39,6 +39,12 @@ public class AuditQueryBO extends BaseBo {
     /** HTTP 状态码，null 不过滤。 */
     private Integer status;
 
+    /** 首页的模型请求下钻，仅匹配已经记录模型 ID 的模型流量。 */
+    private boolean modelCallsOnly;
+
+    /** 首页成功率的未成功请求下钻，包含 HTTP >= 400 或缺少 HTTP 状态的记录。 */
+    private boolean failedOnly;
+
     /** 链路追踪 ID，为空不过滤。 */
     private String traceId;
 

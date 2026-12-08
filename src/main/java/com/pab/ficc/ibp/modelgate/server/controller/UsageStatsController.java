@@ -46,12 +46,15 @@ public class UsageStatsController {
     private final UsageStatsService usageStatsService;
     private final HomeOverviewService homeOverviewService;
 
-    @Operation(summary = "首页运行总览（最近 30 个完整上海自然日及前期对比）")
+    @Operation(summary = "首页运行总览（自选上海自然日及等长前期对比，默认最近 30 个完整自然日）")
     @GetMapping(UrlConstant.HOME_OVERVIEW)
-    public Mono<Result<HomeOverviewVO>> homeOverview(ServerHttpResponse response) {
+    public Mono<Result<HomeOverviewVO>> homeOverview(
+            @RequestParam(name = "startDate", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(name = "endDate", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            ServerHttpResponse response) {
         // 浏览器和代理不缓存响应。服务内部缓存聚合结果，行内网关仍逐请求验权。
         response.getHeaders().setCacheControl(CacheControl.noStore());
-        return Mono.fromCallable(homeOverviewService::homeOverview)
+        return Mono.fromCallable(() -> homeOverviewService.homeOverview(startDate, endDate))
                 // 历史审计聚合只能占用管理面专用小池，不能与业务转发共享 boundedElastic。
                 .subscribeOn(AdminScheduler.get())
                 .timeout(AdminScheduler.REQUEST_TIMEOUT)

@@ -321,6 +321,78 @@ class PersonalAccessIntegrationTest {
         }
     }
 
+    @Test
+    void customHomePeriodMatchesModelUsageAuditAndActiveAppDetails() {
+        var jdbc = new JdbcTemplate(dataSource);
+        String trace = UUID.randomUUID().toString();
+        String active = "overview-active-" + trace;
+        String personal = "overview-personal-" + trace;
+        String deleted = "overview-deleted-" + trace;
+        String serviceOnly = "overview-service-" + trace;
+        String model = "overview-model-" + trace;
+        var start = LocalDate.of(2001, 12, 1);
+        var end = start.plusDays(34);
+        String insertAudit = """
+                INSERT INTO mg_audit_log (trace_id, app_id, model_id, create_time, input_tokens, http_status, traffic_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """;
+        var appIds = List.of(active, personal, deleted, serviceOnly);
+        try {
+            for (String appId : appIds) {
+                jdbc.update("""
+                        INSERT INTO mg_app (app_id, subject_type, person_um, system_name, app_name, sys_code, app_code, owner, is_del)
+                        VALUES (?, ?, ?, 'QA', 'QA', 'QA', ?, 'QA', ?)
+                        """, appId, appId.equals(personal) ? "PERSONAL" : "SYSTEM",
+                        appId.equals(personal) ? "OVERVIEW_TEST" : null, appId, appId.equals(deleted) ? "1" : "0");
+            }
+            for (int day = 0; day < 35; day++) {
+                jdbc.update(insertAudit, trace, active, model, start.plusDays(day).atStartOfDay(), 1, 200, "model");
+            }
+            var lastSecond = end.atTime(23, 59, 59);
+            jdbc.update(insertAudit, trace, active, model, lastSecond, 7, 502, "model");
+            jdbc.update(insertAudit, trace, personal, model, lastSecond, 13, null, "model");
+            jdbc.update(insertAudit, trace, deleted, model, lastSecond, 3, 200, "model");
+            jdbc.update(insertAudit, trace, serviceOnly, model, lastSecond, 100, 500, "service");
+            jdbc.update(insertAudit, trace, active, "", lastSecond, 100, 429, "model");
+            jdbc.update(insertAudit, trace, active, model, end.plusDays(1).atStartOfDay(), 100, 200, "model");
+            jdbc.update(insertAudit, trace, active, model, start.minusDays(35).atStartOfDay(), 11, 200, "model");
+            jdbc.update(insertAudit, trace, active, model, start.minusDays(36).atStartOfDay(), 100, 200, "model");
+
+            String dates = "startDate=" + start + "&endDate=" + end;
+            client().get().uri("/modelgate/stats/home-overview?" + dates)
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.startDate").isEqualTo(start.toString())
+                    .jsonPath("$.data.endDate").isEqualTo(end.toString())
+                    .jsonPath("$.data.daily.length()").isEqualTo(35)
+                    .jsonPath("$.data.daily[34].totalTokens").isEqualTo(24)
+                    .jsonPath("$.data.previous.totalTokens").isEqualTo(11)
+                    .jsonPath("$.data.totals.totalTokens").isEqualTo(58)
+                    .jsonPath("$.data.totals.requests").isEqualTo(38)
+                    .jsonPath("$.data.totals.successfulRequests").isEqualTo(36)
+                    .jsonPath("$.data.totals.activeApplications").isEqualTo(1);
+            String times = "&startTime=" + start + "T00:00:00&endTime=" + end + "T23:59:59";
+            client().get().uri("/modelgate/stats/model-usage?modelId=" + model + times)
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.totals.totalTokens").isEqualTo(58);
+            client().get().uri("/modelgate/apps/page?pageIndex=1&pageSize=1&activeStartDate=" + start + "&activeEndDate=" + end)
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.total").isEqualTo(1)
+                    .jsonPath("$.data.items[0].appId").isEqualTo(active);
+            String audit = "?modelCallsOnly=true&failedOnly=true" + times;
+            client().get().uri("/modelgate/audit/query" + audit).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.total").isEqualTo(1)
+                    .jsonPath("$.data.items[0].httpStatus").isEqualTo(502);
+            client().get().uri("/modelgate/audit/personal/query" + audit).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.total").isEqualTo(1)
+                    .jsonPath("$.data.items[0].um").isEqualTo("OVERVIEW_TEST");
+            client().get().uri("/modelgate/stats/home-overview?startDate=" + start)
+                    .exchange().expectStatus().isBadRequest();
+        } finally {
+            jdbc.update("DELETE FROM mg_audit_log WHERE trace_id = ?", trace);
+            for (String appId : appIds) jdbc.update("DELETE FROM mg_app WHERE app_id = ?", appId);
+        }
+    }
+
     private void dashboardAudit(JdbcTemplate jdbc, String trace, String app, String model, LocalDateTime date, int tokens) {
         jdbc.update("""
                 INSERT INTO mg_audit_log (trace_id, app_id, model_id, create_time, input_tokens, token_source)

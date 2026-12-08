@@ -26,7 +26,8 @@ public class AuditQueryService {
                 .apply(AuditLogMapper.SYSTEM_AUDIT_SCOPE)
                 .eq(scope.eqAppId() != null, AuditLogEntity::getAppId, scope.eqAppId())
                 .in(scope.inAppIds() != null, AuditLogEntity::getAppId, scope.inAppIds())
-                .eq(hasText(query.getTrafficType()), AuditLogEntity::getTrafficType, query.getTrafficType())
+                .eq(query.isModelCallsOnly() || hasText(query.getTrafficType()), AuditLogEntity::getTrafficType,
+                        query.isModelCallsOnly() ? "model" : query.getTrafficType())
                 .eq(hasText(query.getServiceId()), AuditLogEntity::getServiceId, query.getServiceId()));
     }
 
@@ -47,9 +48,12 @@ public class AuditQueryService {
             throw new BusinessException(ErrorCode.INVALID_PARAMETER, "开始时间必须早于或等于结束时间");
         }
         return new LambdaQueryWrapper<AuditLogEntity>()
+                .ne(q.isModelCallsOnly(), AuditLogEntity::getModelId, "")
                 .eq(hasText(q.getModelId()), AuditLogEntity::getModelId, q.getModelId())
                 .in(!CollectionUtils.isEmpty(q.getModelIds()), AuditLogEntity::getModelId, q.getModelIds())
                 .eq(q.getStatus() != null, AuditLogEntity::getHttpStatus, q.getStatus())
+                .and(q.isFailedOnly(), status -> status.ge(AuditLogEntity::getHttpStatus, 400)
+                        .or().isNull(AuditLogEntity::getHttpStatus))
                 .eq(hasText(q.getTraceId()), AuditLogEntity::getTraceId, q.getTraceId())
                 .ge(q.getStartTime() != null, AuditLogEntity::getCreateTime, q.getStartTime())
                 .le(q.getEndTime() != null, AuditLogEntity::getCreateTime, q.getEndTime());

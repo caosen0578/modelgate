@@ -90,11 +90,10 @@ public interface UsageStatsMapper {
     PreviousTotals previousTotals(@Param("q") UsageQueryBO query);
 
     /**
-     * 首页最近 30 个完整自然日及紧邻前 30 日的汇总。
+     * 首页所选自然日及紧邻的等长区间汇总。
      *
-     * <p>一次扫描 60 日窗口，同时算出两段数据，避免首页为四个卡片重复扫描审计表。
-     * 模型用量范围与本 Mapper 其它模型统计一致；只有 activeApplications 额外限定为
-     * {@code mg_app.subject_type=SYSTEM}，个人接入仍计入请求数和 Token，但不冒充系统应用。
+     * <p>一次扫描覆盖两段数据。活跃应用仅统计当前登记的系统应用，与接入应用的下钻列表一致。
+     * 请求量、Token 和成功率使用全部带模型 ID 的模型审计记录。
      */
     @Select("""
             SELECT
@@ -117,7 +116,7 @@ public interface UsageStatsMapper {
               COALESCE(SUM(CASE WHEN a.create_time < #{currentStart} AND a.http_status < 400
                 THEN 1 ELSE 0 END), 0) AS previous_successful_requests
             FROM mg_audit_log a
-            LEFT JOIN (SELECT DISTINCT app_id FROM mg_app WHERE subject_type = 'SYSTEM') s
+            LEFT JOIN (SELECT DISTINCT app_id FROM mg_app WHERE subject_type = 'SYSTEM' AND is_del = '0') s
               ON s.app_id = a.app_id
             """ + HOME_SCOPE + """
               AND a.create_time >= #{previousStart} AND a.create_time < #{endExclusive}
@@ -127,7 +126,7 @@ public interface UsageStatsMapper {
                                           @Param("currentStart") LocalDateTime currentStart,
                                           @Param("endExclusive") LocalDateTime endExclusive);
 
-    /** 首页 30 日趋势只返回有审计的日期；缺失日期由 Service 补零，避免数据库生成日期序列。 */
+    /** 首页趋势只返回有审计的日期，缺失日期由 Service 补零。 */
     @Select("""
             SELECT DATE(a.create_time) AS usage_date,
               COALESCE(SUM(COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0)), 0) AS total_tokens
@@ -136,10 +135,11 @@ public interface UsageStatsMapper {
               AND a.create_time >= #{start} AND a.create_time < #{endExclusive}
             GROUP BY DATE(a.create_time)
             ORDER BY usage_date
-            LIMIT 30
+            LIMIT #{days}
             """)
     List<HomeDailyTokens> homeDailyTokens(@Param("start") LocalDateTime start,
-                                          @Param("endExclusive") LocalDateTime endExclusive);
+                                         @Param("endExclusive") LocalDateTime endExclusive,
+                                         @Param("days") int days);
 
     /**
      * 首页仅取 Token 前三的模型。模型已删除或历史 ID 已不存在时仍保留该组，展示名回退 modelId。

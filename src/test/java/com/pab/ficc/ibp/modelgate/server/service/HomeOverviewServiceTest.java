@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
+import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.mapper.UsageStatsMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -12,6 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -36,7 +38,7 @@ class HomeOverviewServiceTest {
                 .thenReturn(new UsageStatsMapper.HomeOverviewTotals(
                         10, 100, 3, 8,
                         6, 60, 2, 5));
-        when(mapper.homeDailyTokens(currentStart, endExclusive)).thenReturn(List.of(
+        when(mapper.homeDailyTokens(currentStart, endExclusive, 30)).thenReturn(List.of(
                 new UsageStatsMapper.HomeDailyTokens(LocalDate.of(2026, 11, 6), 11),
                 new UsageStatsMapper.HomeDailyTokens(LocalDate.of(2026, 11, 20), 22),
                 new UsageStatsMapper.HomeDailyTokens(LocalDate.of(2026, 12, 5), 33)
@@ -50,7 +52,7 @@ class HomeOverviewServiceTest {
         ));
 
         HomeOverviewService service = new HomeOverviewService(mapper, transactionManager);
-        var first = service.homeOverview(today);
+        var first = service.homeOverview(null, null, today);
 
         assertEquals(LocalDate.of(2026, 11, 6), first.startDate());
         assertEquals(LocalDate.of(2026, 12, 5), first.endDate());
@@ -80,12 +82,42 @@ class HomeOverviewServiceTest {
         assertEquals("legacy-model", first.models().get(2).modelName());
 
         // 同一个上海自然日再次打开首页：复用同一结果，不开启事务、不占连接、不重复扫审计表。
-        var second = service.homeOverview(today);
+        var second = service.homeOverview(null, null, today);
         assertSame(first, second);
         verify(transactionManager, times(1)).getTransaction(any(TransactionDefinition.class));
         verify(transactionManager, times(1)).commit(any());
         verify(mapper, times(1)).homeOverviewTotals(previousStart, currentStart, endExclusive);
-        verify(mapper, times(1)).homeDailyTokens(currentStart, endExclusive);
+        verify(mapper, times(1)).homeDailyTokens(currentStart, endExclusive, 30);
         verify(mapper, times(1)).homeTopModels(currentStart, endExclusive);
+    }
+
+    @Test
+    void comparesAnEqualLengthPreviousPeriodAndCachesByBothDates() {
+        var mapper = mock(UsageStatsMapper.class);
+        var transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenAnswer(call -> new SimpleTransactionStatus());
+        when(mapper.homeOverviewTotals(any(), any(), any()))
+                .thenReturn(new UsageStatsMapper.HomeOverviewTotals(0, 0, 0, 0, 0, 0, 0, 0));
+        var today = LocalDate.of(2026, 12, 6);
+        var start = today.minusDays(34);
+        var endExclusive = today.plusDays(1).atStartOfDay();
+        when(mapper.homeDailyTokens(start.atStartOfDay(), endExclusive, 35))
+                .thenReturn(List.of(new UsageStatsMapper.HomeDailyTokens(today, 515)));
+
+        var service = new HomeOverviewService(mapper, transactionManager);
+        var custom = service.homeOverview(start, today, today);
+        assertEquals(35, custom.daily().size());
+        assertEquals(515, custom.daily().get(34).totalTokens());
+        assertSame(custom, service.homeOverview(start, today, today));
+        verify(mapper).homeOverviewTotals(start.minusDays(35).atStartOfDay(), start.atStartOfDay(), endExclusive);
+        assertEquals(1, service.homeOverview(today, today, today).daily().size());
+        verify(mapper).homeOverviewTotals(today.minusDays(1).atStartOfDay(), today.atStartOfDay(), endExclusive);
+
+        assertThrows(BusinessException.class, () -> service.homeOverview(start, null, today));
+        assertThrows(BusinessException.class, () -> service.homeOverview(today, start, today));
+        assertThrows(BusinessException.class, () -> service.homeOverview(start, today.plusDays(1), today));
+        assertThrows(BusinessException.class, () -> service.homeOverview(today.minusDays(92), today, today));
+        verify(transactionManager, times(2)).getTransaction(any(TransactionDefinition.class));
     }
 }

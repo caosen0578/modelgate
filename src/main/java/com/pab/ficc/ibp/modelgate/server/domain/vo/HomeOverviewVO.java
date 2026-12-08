@@ -3,7 +3,7 @@ package com.pab.ficc.ibp.modelgate.server.domain.vo;
 import java.time.LocalDate;
 import java.util.List;
 
-/** 首页运行总览；时间范围固定为最近 30 个完整的上海自然日。 */
+/** 首页运行总览。起止日期为上海自然日，previous 为紧邻的等长前期。 */
 public record HomeOverviewVO(LocalDate startDate, LocalDate endDate, Totals totals, Totals previous,
                              List<Daily> daily, List<ModelUsage> models) {
 

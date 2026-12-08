@@ -8,6 +8,7 @@ import com.pab.ficc.ibp.modelgate.server.common.AppSubject;
 import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AppQueryBO;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.HomeOverviewPeriod;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.AccessRuleEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.AppCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.AppInfoEntity;
@@ -16,6 +17,7 @@ import com.pab.ficc.ibp.modelgate.server.mapper.AccessRuleMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.AppCredentialMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.AppMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.AppModelAuthMapper;
+import com.pab.ficc.ibp.modelgate.server.mapper.UsageStatsMapper;
 import com.pab.ficc.ibp.modelgate.server.cache.GatewayCacheManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -56,15 +58,24 @@ public class AppService {
         boolean hasKeyword = keyword != null && !keyword.isBlank();
         Boolean enabled = q.getEnabled();
 
-        return appMapper.selectPage(new Page<>(q.getPageIndex(), q.getPageSize()),
-                new LambdaQueryWrapper<AppInfoEntity>()
-                        .eq(AppInfoEntity::getSubjectType, AppSubject.SYSTEM)
-                        .and(hasKeyword, w -> w.like(AppInfoEntity::getAppId, keyword.trim())
-                                .or().like(AppInfoEntity::getSystemName, keyword.trim())
-                                .or().like(AppInfoEntity::getAppName, keyword.trim())
-                                .or().like(AppInfoEntity::getSysCode, keyword.trim()))
-                        .eq(enabled != null, AppInfoEntity::getEnabled, enabled)
-                        .orderByDesc(AppInfoEntity::getId));
+        var filters = new LambdaQueryWrapper<AppInfoEntity>()
+                .eq(AppInfoEntity::getSubjectType, AppSubject.SYSTEM)
+                .and(hasKeyword, w -> w.like(AppInfoEntity::getAppId, keyword.trim())
+                        .or().like(AppInfoEntity::getSystemName, keyword.trim())
+                        .or().like(AppInfoEntity::getAppName, keyword.trim())
+                        .or().like(AppInfoEntity::getSysCode, keyword.trim()))
+                .eq(enabled != null, AppInfoEntity::getEnabled, enabled)
+                .orderByDesc(AppInfoEntity::getId);
+        if (q.getActiveStartDate() != null || q.getActiveEndDate() != null) {
+            var period = HomeOverviewPeriod.resolve(q.getActiveStartDate(), q.getActiveEndDate(), HomeOverviewPeriod.today());
+            // 在分页前确认区间内有模型调用，同一应用只占列表一行。
+            filters.apply("""
+                    EXISTS (SELECT 1 FROM mg_audit_log a
+                    """ + UsageStatsMapper.HOME_SCOPE + """
+                      AND a.app_id = mg_app.app_id AND a.create_time >= {0} AND a.create_time < {1})
+                    """, period.startTime(), period.endExclusive());
+        }
+        return appMapper.selectPage(new Page<>(q.getPageIndex(), q.getPageSize()), filters);
     }
 
     public AppInfoEntity findByAppId(String appId) {
