@@ -19,6 +19,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.util.Optional;
+
 /**
  * 调用审计过滤器（order=-200，业务流量链路最先执行）。
  *
@@ -48,7 +50,8 @@ public class TraceFilter implements GlobalFilter, Ordered {
     private final ModelAuthService modelAuthService;
     private final UpstreamResponseParser responseParser;
     private final CodeBuddyUsageIdentity codeBuddyUsageIdentity;
-    private final HttpClientProperties gatewayHttpClient;
+    /** 转发组件关闭时不会注册此配置，诊断功能不应阻止应用启动。 */
+    private final Optional<HttpClientProperties> gatewayHttpClient;
 
     @Override
     public int getOrder() {
@@ -70,7 +73,8 @@ public class TraceFilter implements GlobalFilter, Ordered {
         String requestPath = exchange.getRequest().getURI().getPath();
         long startMs = System.currentTimeMillis();
         ModelForwardTiming timing = trafficType == TrafficType.MODEL
-                ? new ModelForwardTiming(gatewayHttpClient.getResponseTimeout()) : null;
+                ? new ModelForwardTiming(gatewayHttpClient.map(HttpClientProperties::getResponseTimeout).orElse(null))
+                : null;
         if (timing != null) exchange.getAttributes().put(ModelForwardTiming.ATTRIBUTE, timing);
 
         // 可观测响应头必须在 beforeCommit 里写：

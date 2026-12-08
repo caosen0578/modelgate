@@ -64,9 +64,11 @@ final class ModelForwardTiming {
 
     void logCompletion(ServerWebExchange exchange, String traceId, SignalType signal, long finishedNanos) {
         if (forwardStartMs < 0) return;
+        boolean responseCommitted = exchange.getResponse().isCommitted();
         var responseStatus = exchange.getResponse().getStatusCode();
-        int status = responseStatus == null ? 0 : responseStatus.value();
-        if (!exchange.getResponse().isCommitted() && failure instanceof ResponseStatusException rejected) {
+        // 上游状态可在网关提交响应前写入，客户端提前断开时不能将其视为已返回的状态。
+        int status = responseCommitted && responseStatus != null ? responseStatus.value() : 0;
+        if (!responseCommitted && signal == SignalType.ON_ERROR && failure instanceof ResponseStatusException rejected) {
             status = rejected.getStatusCode().value();
         }
         long totalMs = TimeUnit.NANOSECONDS.toMillis(finishedNanos - beganNanos);
@@ -81,10 +83,11 @@ final class ModelForwardTiming {
         var timeout = responseTimeout();
         log.info("[ModelForward] traceId={}, modelId={}, routeId={}, responseTimeoutSource={}, responseTimeoutMs={}, "
                         + "forwardStartMs={}, upstreamHeadersMs={}, firstBodyMs={}, commitMs={}, totalMs={}, "
-                        + "upstreamStatus={}, status={}, signal={}, providerError={}, errorType={}",
+                        + "upstreamStatus={}, status={}, signal={}, responseCommitted={}, providerError={}, errorType={}",
                 traceId, exchange.getAttribute("mg.modelId"), route == null ? null : route.getId(),
                 timeout.source(), timeout.millis(), forwardStartMs, upstreamHeadersMs, firstBodyMs, commitMs, totalMs,
-                receivedStatus, status, signal, providerError, failure == null ? null : failure.getClass().getSimpleName());
+                receivedStatus, status, signal, responseCommitted, providerError,
+                failure == null ? null : failure.getClass().getSimpleName());
     }
 
     private Timeout responseTimeout() {

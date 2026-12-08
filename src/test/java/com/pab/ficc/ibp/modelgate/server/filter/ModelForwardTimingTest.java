@@ -62,7 +62,7 @@ class ModelForwardTimingTest {
         assertTrue(line.contains("traceId=trace-timeout-fixture, modelId=model-fixture, routeId=model-route"));
         assertTrue(line.contains("responseTimeoutSource=route, responseTimeoutMs=1200000"));
         assertTrue(line.contains("upstreamHeadersMs=-1, firstBodyMs=-1, commitMs=-1"));
-        assertTrue(line.contains("status=504"));
+        assertTrue(line.contains("status=504, signal=onError, responseCommitted=false"));
         assertFalse(line.contains("fixture-sensitive"));
     }
 
@@ -76,7 +76,7 @@ class ModelForwardTimingTest {
         timing.logCompletion(exchange, "trace-success", SignalType.ON_COMPLETE, System.nanoTime());
         assertTrue(capture.list.isEmpty());
 
-        // 仅发出响应头后取消的情况也要保留日志，供定位是否卡在等待正文。
+        // 上游已返回响应头，网关尚未提交下游响应，此时取消不能记为下游 200。
         var upstream = mock(HttpClientResponse.class);
         when(upstream.status()).thenReturn(HttpResponseStatus.OK);
         exchange.getAttributes().put(CLIENT_RESPONSE_ATTR, upstream);
@@ -87,7 +87,7 @@ class ModelForwardTimingTest {
         assertTrue(line.contains("responseTimeoutSource=global, responseTimeoutMs=1800000"));
         assertFalse(line.contains("upstreamHeadersMs=-1"));
         assertTrue(line.contains("firstBodyMs=-1"));
-        assertTrue(line.contains("upstreamStatus=200"));
+        assertTrue(line.contains("upstreamStatus=200, status=0, signal=cancel, responseCommitted=false"));
     }
 
     private static MockServerWebExchange exchange() {

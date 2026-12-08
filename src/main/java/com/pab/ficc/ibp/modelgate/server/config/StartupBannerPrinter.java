@@ -12,6 +12,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
+import java.util.Optional;
 
 /**
  * 启动完成提示：原先启动成功的唯一标志是 Spring 自己那行
@@ -30,7 +31,8 @@ public class StartupBannerPrinter {
 
     private final Environment environment;
     private final com.pab.ficc.ibp.modelgate.server.common.ApplicationPaths applicationPaths;
-    private final HttpClientProperties gatewayHttpClient;
+    /** 仅在网关转发组件启用时存在，供启动横幅展示实际全局配置。 */
+    private final Optional<HttpClientProperties> gatewayHttpClient;
 
     private volatile int port = -1;
 
@@ -51,7 +53,7 @@ public class StartupBannerPrinter {
         String profile = environment.getActiveProfiles().length > 0
                 ? String.join(",", environment.getActiveProfiles())
                 : "default";
-        var responseTimeout = gatewayHttpClient.getResponseTimeout();
+        var responseTimeout = gatewayHttpClient.map(HttpClientProperties::getResponseTimeout).orElse(null);
 
         log.info("""
 
