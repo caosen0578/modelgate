@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.cloud.gateway.support.RouteMetadataUtils.RESPONSE_TIMEOUT_ATTR;
 
 class ModelSseHeartbeatIntegrationTest {
     private static final String HEARTBEAT = ": keep-alive\n\n";
@@ -76,7 +77,7 @@ class ModelSseHeartbeatIntegrationTest {
                 .bindNow(TIMEOUT);
         DisposableServer gateway = bindGateway(upstream, "anthropic", responseMode, true, captured);
         try {
-            String body = client(gateway).response((response, incoming) -> {
+            String body = client(gateway, true).response((response, incoming) -> {
                 assertEquals(200, response.status().code());
                 assertEquals("no", response.responseHeaders().get("X-Accel-Buffering"));
                 var result = new StringBuilder();
@@ -121,7 +122,7 @@ class ModelSseHeartbeatIntegrationTest {
                 .bindNow(TIMEOUT);
         DisposableServer gateway = bindGateway(upstream, "openai", "PASSTHROUGH", enabled, Sinks.one());
         try {
-            String body = client(gateway).responseSingle((response, incoming) -> {
+            String body = client(gateway, contentType.equals("text/event-stream")).responseSingle((response, incoming) -> {
                 assertEquals(status, response.status().code());
                 assertFalse(response.responseHeaders().contains("X-Accel-Buffering"));
                 return incoming.asString();
@@ -133,16 +134,48 @@ class ModelSseHeartbeatIntegrationTest {
         }
     }
 
-    private HttpClient.ResponseReceiver<?> client(DisposableServer gateway) {
+    @ParameterizedTest
+    @ValueSource(ints = {200, 429, 500})
+    void nonStreamingResponsesUseRouteTimeoutAndPreserveStatus(int status) {
+        String upstreamBody = status == 200 ? "{\"choices\":[]}" : ERROR;
+        DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> request.receive().aggregate().asString()
+                        .then(Mono.delay(Duration.ofMillis(800)))
+                        .then(Mono.defer(() -> response.status(status).header("Content-Type", "application/json")
+                                .sendString(Mono.just(upstreamBody)).then())))
+                .bindNow(TIMEOUT);
+        // 上游在全局时限之后、路由时限之前发送响应头，验证模型路由重建保留超时覆盖。
+        DisposableServer gateway = bindGateway(upstream, "openai", "PASSTHROUGH", true, Sinks.one(),
+                Duration.ofMillis(250), Map.of(RESPONSE_TIMEOUT_ATTR, 4_000));
+        try {
+            String body = client(gateway, false).responseSingle((response, incoming) -> {
+                assertEquals(status, response.status().code());
+                assertFalse(response.responseHeaders().contains("X-Accel-Buffering"));
+                return incoming.asString();
+            }).block(TIMEOUT);
+            assertEquals(upstreamBody, body);
+        } finally {
+            gateway.disposeNow();
+            upstream.disposeNow();
+        }
+    }
+
+    private HttpClient.ResponseReceiver<?> client(DisposableServer gateway, boolean stream) {
         return HttpClient.create().port(gateway.port()).headers(headers -> headers.set("Content-Type", "application/json"))
                 .post().uri("/modelgate/v1/chat/completions")
                 .send((request, outbound) -> outbound.sendString(Mono.just("""
-                        {"model":"alias","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"hello"}]}
-                        """)));
+                        {"model":"alias","stream":%s,"max_tokens":64,"messages":[{"role":"user","content":"hello"}]}
+                        """.formatted(stream))));
     }
 
     private DisposableServer bindGateway(DisposableServer upstream, String apiSpec, String responseMode,
                                          boolean enabled, Sinks.One<ResponseCapture> captured) {
+        return bindGateway(upstream, apiSpec, responseMode, enabled, captured, TIMEOUT, Map.of());
+    }
+
+    private DisposableServer bindGateway(DisposableServer upstream, String apiSpec, String responseMode,
+                                         boolean enabled, Sinks.One<ResponseCapture> captured,
+                                         Duration globalResponseTimeout, Map<String, Object> routeMetadata) {
         var mapper = new ObjectMapper();
         var registry = new ProviderAdapterRegistry(List.of(new OpenAIAdapter(), new AnthropicAdapter(mapper)), mapper);
         var pipeline = new ProviderRequestPipeline(registry, new RequestParamMerger(mapper), mapper);
@@ -167,8 +200,9 @@ class ModelSseHeartbeatIntegrationTest {
         ObjectProvider<List<HttpHeadersFilter>> headers = mock(ObjectProvider.class);
         when(headers.getIfAvailable()).thenReturn(List.of(new RemoveHopByHopHeadersFilter()));
         var props = new HttpClientProperties();
-        props.setResponseTimeout(TIMEOUT);
-        var route = Route.async().id("model-route").uri(model.getUpstreamUrl()).predicate(exchange -> true).build();
+        props.setResponseTimeout(globalResponseTimeout);
+        var route = Route.async().id("model-route").uri(model.getUpstreamUrl())
+                .predicate(exchange -> true).metadata(routeMetadata).build();
         var gateway = new FilteringWebHandler(List.of(capture, new ModelRouteFilter(models, mapper, pipeline),
                 new NettyWriteResponseFilter(List.of(MediaType.TEXT_EVENT_STREAM)),
                 new RouteToRequestUrlFilter(), new NettyRoutingFilter(HttpClient.create(), headers, props)));

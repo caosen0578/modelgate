@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.web.context.WebServerInitializedEvent;
+import org.springframework.cloud.gateway.config.HttpClientProperties;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -29,6 +30,7 @@ public class StartupBannerPrinter {
 
     private final Environment environment;
     private final com.pab.ficc.ibp.modelgate.server.common.ApplicationPaths applicationPaths;
+    private final HttpClientProperties gatewayHttpClient;
 
     private volatile int port = -1;
 
@@ -49,6 +51,7 @@ public class StartupBannerPrinter {
         String profile = environment.getActiveProfiles().length > 0
                 ? String.join(",", environment.getActiveProfiles())
                 : "default";
+        var responseTimeout = gatewayHttpClient.getResponseTimeout();
 
         log.info("""
 
@@ -58,10 +61,12 @@ public class StartupBannerPrinter {
                   管理后台: {}/admin.html
                   业务入口: {}{}chat/completions
                   健康检查: {}{}health
+                  上游响应头等待（全局）: {}
                 ================================================================""",
                 profile, port, ProcessHandle.current().pid(),
                 baseUrl,
                 baseUrl, UrlConstant.BUSINESS_PREFIX,
-                baseUrl, UrlConstant.ACTUATOR_PREFIX);
+                baseUrl, UrlConstant.ACTUATOR_PREFIX,
+                responseTimeout == null ? "未设置" : responseTimeout.toMillis() + " ms");
     }
 }

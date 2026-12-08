@@ -195,6 +195,8 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
                                 .order(route.getOrder())
                                 .asyncPredicate(route.getPredicate())
                                 .filters(route.getFilters())
+                                // 只替换上游地址，保留路由自身的响应头和建连超时等设置。
+                                .metadata(route.getMetadata())
                                 .build());
             }
             exchange.getAttributes().put(ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR, upstreamUri);
@@ -245,6 +247,8 @@ public class ModelRouteFilter implements GlobalFilter, Ordered {
 
             // 出站前固定本次请求的模型配置和时间。等待上游响应头也计入保活窗口。
             SseHeartbeatWriter.startIfEnabled(exchange, model);
+            ModelForwardTiming timing = exchange.getAttribute(ModelForwardTiming.ATTRIBUTE);
+            if (timing != null) timing.forwarding(exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR));
             return chain.filter(exchange.mutate().request(mutatedRequest)
                 .response(new ProviderResponseDecorator(exchange, call)).build());
         }

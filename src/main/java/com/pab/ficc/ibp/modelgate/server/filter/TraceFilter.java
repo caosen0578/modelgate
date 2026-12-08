@@ -9,6 +9,7 @@ import com.pab.ficc.ibp.modelgate.server.service.UpstreamResponseParser;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.gateway.config.HttpClientProperties;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -47,6 +48,7 @@ public class TraceFilter implements GlobalFilter, Ordered {
     private final ModelAuthService modelAuthService;
     private final UpstreamResponseParser responseParser;
     private final CodeBuddyUsageIdentity codeBuddyUsageIdentity;
+    private final HttpClientProperties gatewayHttpClient;
 
     @Override
     public int getOrder() {
@@ -67,6 +69,9 @@ public class TraceFilter implements GlobalFilter, Ordered {
                 ? exchange.getRequest().getRemoteAddress().getAddress().getHostAddress() : null;
         String requestPath = exchange.getRequest().getURI().getPath();
         long startMs = System.currentTimeMillis();
+        ModelForwardTiming timing = trafficType == TrafficType.MODEL
+                ? new ModelForwardTiming(gatewayHttpClient.getResponseTimeout()) : null;
+        if (timing != null) exchange.getAttributes().put(ModelForwardTiming.ATTRIBUTE, timing);
 
         // 可观测响应头必须在 beforeCommit 里写：
         // 响应一旦提交，getHeaders() 就变成 ReadOnlyHttpHeaders，set() 直接抛
@@ -79,11 +84,16 @@ public class TraceFilter implements GlobalFilter, Ordered {
                 exchange.getResponse().getHeaders().set("X-Mg-App", appId);
             }
             if (modelId != null) exchange.getResponse().getHeaders().set("X-Mg-Model", modelId);
+            if (timing != null) timing.committing();
             return Mono.empty();
         });
 
         return chain.filter(exchange)
+                .doOnError(error -> {
+                    if (timing != null) timing.failed(error);
+                })
                 .doFinally(signal -> {
+                    long finishedNanos = timing == null ? 0 : System.nanoTime();
                     try {
                         // 下游填充的上下文，此刻才可用；请求被中途拒绝时对应字段为 null，属正常
                         String appId    = exchange.getAttribute(CredentialAuthFilter.ATTR_APP_ID);
@@ -200,6 +210,7 @@ public class TraceFilter implements GlobalFilter, Ordered {
                         // 必须就地吞掉并记 WARN——静默吞则审计断流时无人知晓
                         log.warn("[Trace] 审计记录写入失败（不影响本次请求）: traceId={}", traceId, e);
                     }
+                    if (timing != null) timing.logCompletion(exchange, traceId, signal, finishedNanos);
                 });
     }
 

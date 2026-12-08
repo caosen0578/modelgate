@@ -11,6 +11,7 @@ import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
@@ -99,21 +100,23 @@ public class PayloadCaptureFilter implements GlobalFilter, Ordered {
         // 从而决定是留全量还是只留尾部（见 newCapture）。
         // 只在本请求的响应写出期间被单线程访问，无需加锁。
         final ResponseCapture[] holder = new ResponseCapture[1];
+        ModelForwardTiming timing = exchange.getAttribute(ModelForwardTiming.ATTRIBUTE);
 
         return new ServerHttpResponseDecorator(original) {
+            @Override
+            public boolean setStatusCode(HttpStatusCode status) {
+                // Netty 写入 CLIENT_RESPONSE_ATTR 后才设置下游状态，可在此观察到上游响应头。
+                if (timing != null) timing.observeUpstreamHeaders(exchange);
+                return super.setStatusCode(status);
+            }
+
             @Override
             public Mono<Void> writeWith(Publisher<? extends DataBuffer> body) {
                 // 关键：这里返回的仍是原始 body 流，只是挂了个 doOnNext 旁路复制。
                 // 下游 NettyWriteResponseFilter 拿到的每个 buffer 与不装饰时完全一致，
                 // 时序也一致 —— 流式响应逐帧到达、逐帧发出，不引入任何缓冲延迟。
-                Flux<? extends DataBuffer> flux = Flux.from(body)
-                        .doOnNext(dataBuffer -> {
-                            if (holder[0] == null) {
-                                holder[0] = newCapture(exchange);
-                                exchange.getAttributes().put(ATTR_RESPONSE_BYTES, holder[0]);
-                            }
-                            capture(exchange, holder[0], dataBuffer);
-                        });
+                if (timing != null) timing.observeUpstreamHeaders(exchange);
+                Flux<? extends DataBuffer> flux = Flux.from(body).doOnNext(this::observe);
                 var heartbeat = SseHeartbeatWriter.forResponse(exchange, getHeaders());
                 return heartbeat == null ? super.writeWith(flux)
                         : writeWithHeartbeat(heartbeat, flux);
@@ -122,19 +125,23 @@ public class PayloadCaptureFilter implements GlobalFilter, Ordered {
             @Override
             public Mono<Void> writeAndFlushWith(Publisher<? extends Publisher<? extends DataBuffer>> body) {
                 // 网络块不等于帧；保留上游的 flush 分组，只在各 inner publisher 上旁路采集。
-                var captured = Flux.from(body).map(group -> Flux.from(group).doOnNext(buffer -> {
-                    if (holder[0] == null) {
-                        holder[0] = newCapture(exchange);
-                        exchange.getAttributes().put(ATTR_RESPONSE_BYTES, holder[0]);
-                    }
-                    capture(exchange, holder[0], buffer);
-                }));
+                if (timing != null) timing.observeUpstreamHeaders(exchange);
+                var captured = Flux.from(body).map(group -> Flux.from(group).doOnNext(this::observe));
                 var heartbeat = SseHeartbeatWriter.forResponse(exchange, getHeaders());
                 if (heartbeat == null) {
                     return super.writeAndFlushWith(captured);
                 }
                 // SCG/适配器的每个数据块及时 flush；关闭预取，避免缓存持有 Netty buffer 的分组。
                 return writeWithHeartbeat(heartbeat, captured.concatMap(Flux::from, 0));
+            }
+
+            private void observe(DataBuffer buffer) {
+                if (holder[0] == null) {
+                    holder[0] = newCapture(exchange);
+                    exchange.getAttributes().put(ATTR_RESPONSE_BYTES, holder[0]);
+                }
+                capture(exchange, holder[0], buffer);
+                if (timing != null) timing.observeBody(buffer);
             }
 
             private Mono<Void> writeWithHeartbeat(SseHeartbeatWriter heartbeat, Flux<? extends DataBuffer> captured) {
