@@ -3,6 +3,7 @@ package com.pab.ficc.ibp.modelgate.server.adapter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+/** 从 Anthropic 原生响应旁路提取用量、结束状态与错误，响应正文保持原样。 */
 final class AnthropicResponseInspector implements ResponseInspector {
     private final ObjectMapper mapper;
     private final ResponseTelemetry telemetry = new ResponseTelemetry();

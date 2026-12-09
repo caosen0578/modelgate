@@ -184,6 +184,7 @@ public class EvaluationController {
         return read(() -> { service.score(input); return null; });
     }
 
+    /** 使用指定模型评分，结果独立保存，保留人工评审结论。 */
     @PostMapping(UrlConstant.EVALUATION_MODEL_SCORE)
     public Mono<Result<EvaluationModelScoring.Score>> modelScore(@RequestBody EvaluationModelScoring.Input input) {
         return modelScoring.score(input).map(Result::success);

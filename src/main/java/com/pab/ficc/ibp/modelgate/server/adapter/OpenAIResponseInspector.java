@@ -3,6 +3,7 @@ package com.pab.ficc.ibp.modelgate.server.adapter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+/** 从 Chat Completions 和 Responses API 的 JSON 或 SSE 事件提取审计所需的状态和用量。 */
 final class OpenAIResponseInspector implements ResponseInspector {
     private final ObjectMapper mapper;
     private final ResponseTelemetry telemetry = new ResponseTelemetry();
