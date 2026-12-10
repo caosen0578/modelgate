@@ -49,6 +49,40 @@ class EvaluationIntegrationTest {
     @Autowired ModelService models;
 
     @Test
+    void replayUsesSourceStartOrderAndKeepsBaselineMetrics() throws Exception {
+        var jdbc = new JdbcTemplate(source);
+        String model = "paced-" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("INSERT INTO mg_model(model_id,model_name,provider,upstream_url) VALUES(?,?,?,?)",
+                model, "间隔回放测试模型", "openai", "http://127.0.0.1:" + upstream.port());
+        long origin = System.currentTimeMillis() - 600_000;
+        for (int i = 0; i < 2; i++) {
+            String trace = UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO mg_request_payload(trace_id,app_id,model_id,request_body,response_text) VALUES(?,'eval_app',?,?,'历史回复')",
+                    trace, model, "{\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}]}");
+            jdbc.update("INSERT INTO mg_audit_log(trace_id,app_id,model_id,model_call_started_ms,latency_ms,input_tokens,output_tokens,token_source)"
+                            + " VALUES(?,'eval_app',?,?,?,7,8,'usage')", trace, model, origin + (1 - i) * 3000, 510 + i);
+        }
+        var ids = jdbc.queryForList("SELECT id FROM mg_request_payload WHERE model_id=? ORDER BY id", Long.class, model);
+        String dataset = value(client().post().uri(BASE + "/create-dataset").bodyValue(Map.of("name", "频率样本", "payloadIds", ids))
+                .exchange().expectStatus().isOk());
+        String task = value(client().post().uri(BASE + "/create-task").bodyValue(
+                Map.of("name", "回放测试", "datasetId", dataset, "modelId", model, "concurrency", 2, "replayTiming", true))
+                .exchange().expectStatus().isOk());
+        var earliest = store.claim(task, "node-a", 45);
+        assertEquals(0, ((Number) earliest.get("replayOffsetMs")).longValue());
+        var wait = new java.util.concurrent.atomic.AtomicLong();
+        assertNull(store.claim(task, "node-b", 45, wait::set));
+        assertTrue(wait.get() > 0 && wait.get() <= 3000);
+        jdbc.update("UPDATE mg_eval_task SET replay_last_at_ms=? WHERE id=?", System.currentTimeMillis() - 3100, task);
+        var next = store.claim(task, "node-b", 45);
+        assertEquals(3000, ((Number) next.get("replayOffsetMs")).longValue());
+        client().get().uri(BASE + "/results?taskId=" + task).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.items[0].baseline.latencyMs").isEqualTo(510)
+                .jsonPath("$.data.items[0].baseline.inputTokens").isEqualTo(7)
+                .jsonPath("$.data.items[0].baseline.outputTokens").isEqualTo(8);
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void snapshotsSurviveCleanupAndTaskAttemptsAreDurable() throws Exception {
         var jdbc = new JdbcTemplate(source);

@@ -984,6 +984,16 @@ class PersonalAccessIntegrationTest {
                     .replaceAll(",\\s*KEY \\w+\\s*\\([^)]+\\)", "")
                     .replaceAll(",\\s*CONSTRAINT \\w+\\s+FOREIGN KEY \\([^)]+\\)\\s+REFERENCES\\s+\\w+\\s*\\([^)]+\\)(?:\\s+ON UPDATE CASCADE)?", "");
             new ResourceDatabasePopulator(new ByteArrayResource(schema.getBytes(StandardCharsets.UTF_8))).execute(ds);
+            // 发布脚本按表合并 ADD，H2 兼容模式按列执行同样的增量定义。
+            String timingDdl = Files.readString(Path.of("sql/upgrade_20261209_ddl_evaluation_replay_timing.sql"))
+                    .replaceAll("(?m)^--.*\\R", "");
+            var alter = java.util.regex.Pattern.compile("(?s)ALTER TABLE (\\w+)\\s+(.*?);").matcher(timingDdl);
+            var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+            jdbc.execute("CREATE ALIAS JSON_EXTRACT FOR 'com.pab.ficc.ibp.modelgate.server.controller.PersonalAccessIntegrationTest$JsonExtract.read'");
+            while (alter.find()) {
+                for (String column : alter.group(2).split(",\\s*(?=ADD COLUMN)"))
+                    jdbc.execute("ALTER TABLE " + alter.group(1) + " " + column);
+            }
             return ds;
         }
 
@@ -1024,6 +1034,18 @@ class PersonalAccessIntegrationTest {
                                          "usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}
                                         """)).then();
                     })).bindNow();
+        }
+    }
+
+    /** H2 没有 MySQL 的多路径 JSON_EXTRACT。本地验证返回列的结构和空值口径。 */
+    public static final class JsonExtract {
+        public static String read(String json, String... paths) throws Exception {
+            var mapper = new ObjectMapper();
+            var input = mapper.readTree(json);
+            var output = mapper.createArrayNode();
+            for (String path : paths) output.add(input.path(path.substring(2)).isMissingNode()
+                    ? mapper.nullNode() : input.path(path.substring(2)));
+            return output.toString();
         }
     }
 }

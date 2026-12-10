@@ -152,6 +152,8 @@ public interface RequestPayloadMapper extends BaseMapper<RequestPayloadEntity> {
             "       response_text, finish_reason, upstream_status, truncated, create_time, " +
             "       (SELECT a.latency_ms FROM mg_audit_log a " + AUDIT_MATCH +
             "         ORDER BY a.id LIMIT 1) AS latency_ms, " +
+            "       (SELECT a.model_call_started_ms FROM mg_audit_log a " + AUDIT_MATCH +
+            "         ORDER BY a.id LIMIT 1) AS model_call_started_ms, " +
             "       (SELECT a.input_tokens  FROM mg_audit_log a " +
             AUDIT_MATCH +
             "         ORDER BY a.id LIMIT 1) AS input_tokens, " +

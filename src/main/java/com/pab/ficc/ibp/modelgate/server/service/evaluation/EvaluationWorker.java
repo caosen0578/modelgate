@@ -14,6 +14,7 @@ import reactor.core.scheduler.Schedulers;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 @Component
 @Slf4j
@@ -24,6 +25,9 @@ public class EvaluationWorker implements AutoCloseable {
     private final String owner = UUID.randomUUID().toString();
     private final Map<String, Disposable.Swap> active = new ConcurrentHashMap<>();
     private final Scheduler execution;
+    private final Scheduler wakeups = Schedulers.newSingle("mg-evaluation-timing", true);
+    private Disposable wake;
+    private long wakeAt;
     private final int slots;
     private final boolean enabled;
     private boolean reportedUnavailable;
@@ -36,17 +40,23 @@ public class EvaluationWorker implements AutoCloseable {
     }
 
     @Scheduled(fixedDelayString = "${modelgate.evaluation.poll-ms:1000}")
-    public void tick() {
-        if (!enabled) return;
+    public synchronized void tick() {
+        run(true);
+    }
+
+    private void run(boolean maintainLeases) {
+        if (!enabled || wakeups.isDisposed()) return;
         try {
-            active.forEach((id, call) -> {
-                if (!store.heartbeat(id, owner, LEASE_SECONDS)) call.dispose();
-            });
-            store.recover();
+            if (maintainLeases) {
+                active.forEach((id, call) -> {
+                    if (!store.heartbeat(id, owner, LEASE_SECONDS)) call.dispose();
+                });
+                store.recover();
+            }
             if (active.size() >= slots) return;
             for (var task : store.rows("SELECT id FROM mg_eval_task WHERE status IN ('QUEUED','RUNNING') ORDER BY create_time,id LIMIT 100")) {
                 while (active.size() < slots) {
-                    var claim = store.claim(String.valueOf(task.get("id")), owner, LEASE_SECONDS);
+                    var claim = store.claim(String.valueOf(task.get("id")), owner, LEASE_SECONDS, this::scheduleWake);
                     if (claim == null) break;
                     execute(claim);
                 }
@@ -56,6 +66,21 @@ public class EvaluationWorker implements AutoCloseable {
             if (!reportedUnavailable) log.warn("[Evaluation] 调度暂不可用，请核对评测表与数据库连接: {}", e.getClass().getSimpleName());
             reportedUnavailable = true;
         }
+    }
+
+    /** 毫秒级样本间隔用本地唤醒；常规轮询继续负责重启恢复及其他节点领取。 */
+    private void scheduleWake(long waitMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
+        if (wake != null && deadline - wakeAt >= 0) return;
+        if (wake != null) wake.dispose();
+        wakeAt = deadline;
+        wake = wakeups.schedule(() -> {
+            synchronized (this) {
+                if (wake == null || wakeAt != deadline) return;
+                wake = null;
+                run(false);
+            }
+        }, waitMs, TimeUnit.MILLISECONDS);
     }
 
     @SuppressWarnings("unchecked")
@@ -79,7 +104,8 @@ public class EvaluationWorker implements AutoCloseable {
 
     @PreDestroy
     @Override
-    public void close() {
+    public synchronized void close() {
+        wakeups.dispose();
         active.values().forEach(Disposable::dispose);
         execution.dispose();
     }

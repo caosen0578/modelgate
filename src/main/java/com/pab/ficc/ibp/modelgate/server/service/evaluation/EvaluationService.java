@@ -1,6 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server.service.evaluation;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.PayloadDetailVO;
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -29,10 +31,13 @@ public class EvaluationService {
     public record ImportCase(String title, String prompt, ObjectNode request, String referenceText, String difficulty) {}
     public record ImportInput(String name, List<ImportCase> cases) {}
     public record RevisionInput(String datasetId, List<ReferenceInput> cases) {}
+    /** replayTiming 为空时自动识别，true 要求全部样本有时间依据，false 使用普通并发调度。 */
     public record TaskInput(String name, String datasetId, String modelId, ObjectNode overrides,
-                            Integer concurrency, Integer timeoutSeconds) {}
+                            Integer concurrency, Integer timeoutSeconds, Boolean replayTiming) {}
     public record RetryInput(String taskId, List<String> resultIds) {}
     public record ScoreInput(String resultId, String verdict, Integer score, String note) {}
+    /** 从固定快照读取的原始调用指标，多审计命中时标明存疑。 */
+    public record BaselineMetrics(Integer latencyMs, Integer inputTokens, Integer outputTokens, String tokenSource, boolean ambiguous) {}
 
     private final EvaluationStore store;
     private final RequestPayloadMapper payloads;
@@ -254,20 +259,37 @@ public class EvaluationService {
         var samples = store.rows("SELECT * FROM mg_eval_case WHERE dataset_id=? ORDER BY ordinal_no", input.datasetId());
         if (samples.isEmpty()) throw invalid("评测集不存在或没有样本");
         List<String> requests = new ArrayList<>();
-        for (var sample : samples) requests.add(runner.prepare(model,
-                store.read(sample.get("snapshotJson"), PayloadDetailVO.class).getRequestBody(), overrides));
+        List<Long> started = new ArrayList<>();
+        for (var sample : samples) {
+            var snapshot = store.read(sample.get("snapshotJson"), PayloadDetailVO.class);
+            requests.add(runner.prepare(model, snapshot.getRequestBody(), overrides));
+            started.add(sourceStart(snapshot));
+        }
+        boolean hasTiming = started.stream().allMatch(java.util.Objects::nonNull);
+        if (Boolean.TRUE.equals(input.replayTiming()) && !hasTiming)
+            throw invalid("部分样本缺少原始请求时间，请选择普通并发执行");
+        boolean paced = hasTiming && !Boolean.FALSE.equals(input.replayTiming());
+        long first = paced ? started.stream().mapToLong(Long::longValue).min().orElseThrow() : 0;
         return store.atomic(() -> {
             store.one("SELECT id FROM mg_eval_dataset WHERE id=? FOR UPDATE", input.datasetId());
             String id = EvaluationStore.id();
-            store.update("INSERT INTO mg_eval_task(id,name,dataset_id,target_model_id,model_snapshot,overrides_json,concurrency,timeout_seconds,status,created_by)"
-                            + " VALUES(?,?,?,?,?,?,?,?,'QUEUED',?)",
+            store.update("INSERT INTO mg_eval_task(id,name,dataset_id,target_model_id,model_snapshot,overrides_json,concurrency,timeout_seconds,status,created_by,replay_timing)"
+                            + " VALUES(?,?,?,?,?,?,?,?,'QUEUED',?,?)",
                     id, name, input.datasetId(), model.getModelId(), store.json(model), store.json(overrides),
-                    concurrency, timeout, operators.currentOperatorUm());
+                    concurrency, timeout, operators.currentOperatorUm(), paced);
             for (int i = 0; i < samples.size(); i++) store.update(
-                    "INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json) VALUES(?,?,?,1,'WAITING',?)",
-                    EvaluationStore.id(), id, samples.get(i).get("id"), requests.get(i));
+                    "INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms) VALUES(?,?,?,1,'WAITING',?,?)",
+                    EvaluationStore.id(), id, samples.get(i).get("id"), requests.get(i), paced ? started.get(i) - first : null);
             return id;
         });
+    }
+
+    /** 老快照在审计唯一命中时，用报文留档时间减调用耗时估算开始时间。 */
+    private static Long sourceStart(PayloadDetailVO sample) {
+        if (!Integer.valueOf(1).equals(sample.getAuditMatchCount())) return null;
+        if (sample.getModelCallStartedMs() != null) return sample.getModelCallStartedMs();
+        if (sample.getCreateTime() == null || sample.getLatencyMs() == null || sample.getLatencyMs() < 0) return null;
+        return sample.getCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - sample.getLatencyMs();
     }
 
     public Map<String, Object> tasks(int page, int size) {
@@ -298,12 +320,27 @@ public class EvaluationService {
                 + EvaluationStore.LATEST + " AND (?='' OR r.status=?) AND (?='' OR r.verdict=?)";
         var resultPage = store.page("SELECT r.id,r.case_id,c.payload_id,c.ordinal_no,c.difficulty,c.title,r.attempt,r.status,r.verdict,r.score,r.note,"
                         + "r.model_score_json AS model_score,"
-                        + "r.started_time,r.finished_time,r.http_status,r.latency_ms,r.input_tokens,r.output_tokens,r.token_source,r.response_complete"
+                        + "r.started_time,r.finished_time,r.http_status,r.latency_ms,r.input_tokens,r.output_tokens,r.token_source,r.response_complete,"
+                        + "JSON_EXTRACT(c.snapshot_json, '$.latencyMs', '$.inputTokens', '$.outputTokens', '$.tokenSource', '$.auditMatchCount') AS baseline_values"
                         + where + " ORDER BY c.ordinal_no",
                 "SELECT COUNT(*)" + where, page, size, taskId, status, status, verdict, verdict);
         var items = (List<Map<String, Object>>) resultPage.get("items");
-        items.forEach(row -> store.decode(row, "modelScore"));
+        items.forEach(row -> {
+            store.decode(row, "modelScore");
+            Object values = row.remove("baselineValues");
+            if (values == null) return;
+            JsonNode metrics = store.read(values, JsonNode.class);
+            boolean ambiguous = metrics.path(4).asInt() > 1;
+            row.put("baseline", new BaselineMetrics(ambiguous ? null : integerMetric(metrics.path(0)),
+                    ambiguous ? null : integerMetric(metrics.path(1)), ambiguous ? null : integerMetric(metrics.path(2)),
+                    ambiguous ? null : metrics.path(3).asText(null), ambiguous));
+        });
         return resultPage;
+    }
+
+    /** 缺失指标保持为空，真实的 0 仍正常展示。 */
+    private static Integer integerMetric(JsonNode value) {
+        return value.isIntegralNumber() ? value.intValue() : null;
     }
 
     public Map<String, Object> result(String id) {
@@ -338,10 +375,12 @@ public class EvaluationService {
             if (selected.isEmpty() || rows.stream().filter(row -> selected.contains(row.get("id"))).count() != selected.size())
                 throw invalid("请选择当前任务需要重跑的结果");
             for (var row : rows) if (selected.contains(row.get("id"))) {
-                store.update("INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json) VALUES(?,?,?,?,'WAITING',?)",
-                        EvaluationStore.id(), input.taskId(), row.get("caseId"), ((Number) row.get("attempt")).intValue() + 1, row.get("requestJson"));
+                store.update("INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms) VALUES(?,?,?,?,'WAITING',?,?)",
+                        EvaluationStore.id(), input.taskId(), row.get("caseId"), ((Number) row.get("attempt")).intValue() + 1,
+                        row.get("requestJson"), row.get("replayOffsetMs"));
             }
-            store.update("UPDATE mg_eval_task SET status='QUEUED',update_time=? WHERE id=?", LocalDateTime.now(), input.taskId());
+            store.update("UPDATE mg_eval_task SET status='QUEUED',update_time=?,replay_last_offset_ms=NULL,replay_last_at_ms=NULL WHERE id=?",
+                    LocalDateTime.now(), input.taskId());
             return null;
         });
     }

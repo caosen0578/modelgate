@@ -56,4 +56,6 @@ public class PayloadDetailVO {
      */
     private Integer       auditMatchCount;
     private Integer       latencyMs;
+    /** 唯一匹配的上游调用开始时间，Unix 毫秒。仅供保存评测样本时计算原始间隔。 */
+    private Long          modelCallStartedMs;
 }

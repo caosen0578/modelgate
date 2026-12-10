@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 /** 所有领取、取消和重试操作在同一任务行锁下串行化。 */
@@ -106,22 +107,42 @@ public class EvaluationStore {
     }
 
     public Map<String, Object> claim(String taskId, String owner, int leaseSeconds) {
+        return claim(taskId, owner, leaseSeconds, ignored -> {});
+    }
+
+    /** 按任务锁计算下一次允许领取的时刻；并发不足导致的延迟不追赶，避免集中补发。 */
+    public Map<String, Object> claim(String taskId, String owner, int leaseSeconds, LongConsumer wakeAfterMs) {
         return atomic(() -> {
             var task = lockTask(taskId);
             if (!List.of("QUEUED", "RUNNING").contains(task.get("status"))) return null;
             long running = count("SELECT COUNT(*) FROM mg_eval_result WHERE task_id=? AND status='RUNNING'", taskId);
             if (running >= ((Number) task.get("concurrency")).intValue()) return null;
-            var waiting = rows("SELECT r.* FROM mg_eval_result r WHERE r.task_id=? AND r.status='WAITING' AND "
-                    + LATEST + " ORDER BY r.id LIMIT 1", taskId);
+            var waiting = rows("SELECT r.* FROM mg_eval_result r JOIN mg_eval_case c ON c.id=r.case_id"
+                    + " WHERE r.task_id=? AND r.status='WAITING' AND " + LATEST
+                    + " ORDER BY r.replay_offset_ms, CASE WHEN r.replay_offset_ms IS NOT NULL THEN c.ordinal_no END, r.id LIMIT 1",
+                    taskId);
             if (waiting.isEmpty()) {
                 settle(taskId);
                 return null;
             }
             var result = waiting.get(0);
+            Number offset = (Number) result.get("replayOffsetMs");
+            Number previousOffset = (Number) task.get("replayLastOffsetMs");
+            Number previousAt = (Number) task.get("replayLastAtMs");
+            long nowMs = System.currentTimeMillis();
+            if (offset != null && previousOffset != null && previousAt != null) {
+                long gap = offset.longValue() - previousOffset.longValue();
+                long wait = gap - (nowMs - previousAt.longValue());
+                if (wait > 0) {
+                    wakeAfterMs.accept(wait);
+                    return null;
+                }
+            }
             LocalDateTime now = LocalDateTime.now();
             update("UPDATE mg_eval_result SET status='RUNNING',lease_owner=?,lease_until=?,started_time=?,update_time=? WHERE id=? AND status='WAITING'",
                     owner, now.plusSeconds(leaseSeconds), now, now, result.get("id"));
-            update("UPDATE mg_eval_task SET status='RUNNING',update_time=? WHERE id=?", now, taskId);
+            update("UPDATE mg_eval_task SET status='RUNNING',update_time=?,replay_last_offset_ms=?,replay_last_at_ms=? WHERE id=?",
+                    now, offset, offset == null ? null : nowMs, taskId);
             result.put("task", task);
             result.put("sample", one("SELECT * FROM mg_eval_case WHERE id=?", result.get("caseId")));
             return result;
