@@ -19,6 +19,7 @@ import reactor.core.publisher.Mono;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
@@ -32,7 +33,8 @@ import static com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationSto
 public class EvaluationModelScoring {
     // 给管理端返回错误信息预留时间，评分的等待不占用 JDBC 线程或事务。
     private static final Duration TIMEOUT = Duration.ofSeconds(90);
-    private static final int MAX_MATERIAL_BYTES = 64 * 1024;
+    // 评分材料序列化后的 UTF-8 字节数，仅用于确认提示，不代表上游模型的 Token 上限。
+    private static final int MATERIAL_WARNING_BYTES = 64 * 1024;
     private static final int MAX_REASON_LENGTH = 1000;
     private static final Set<String> INCOMPLETE_REASONS = Set.of("length", "max_tokens", "content_filter");
     private static final Set<String> MESSAGE_ROLES = Set.of("system", "developer", "user", "assistant", "tool", "function");
@@ -45,7 +47,24 @@ public class EvaluationModelScoring {
             仅输出一个 JSON 对象，包含 0 至 100 的整数 score 和简短中文 reason。不要复述敏感原文。
             """;
 
-    public record Input(String resultId, String modelId) {}
+    /** 对指定结果评分。confirmedMaterialBytes 为用户已确认的材料字节数，首次请求可不传。 */
+    public record Input(String resultId, String modelId, Integer confirmedMaterialBytes) {}
+
+    /** 提醒前端确认超长材料。此时尚未申请评分租约，也未调用上游模型。 */
+    public static final class ConfirmationRequired extends RuntimeException {
+        private final int materialBytes;
+
+        private ConfirmationRequired(int materialBytes) {
+            super(String.format(Locale.ROOT, "评分材料大小为 %.3f KB，已超过 %d KB。",
+                    materialBytes / 1024.0, MATERIAL_WARNING_BYTES / 1024));
+            this.materialBytes = materialBytes;
+        }
+
+        /** 返回本次评分材料的 UTF-8 字节数，供前端在确认后原样回传。 */
+        public int materialBytes() {
+            return materialBytes;
+        }
+    }
 
     public record Score(int score, String reason, String modelId, String modelName, LocalDateTime scoredAt,
                         int inputTokens, int outputTokens, String tokenSource) {}
@@ -108,7 +127,7 @@ public class EvaluationModelScoring {
                 && (snapshot.getUpstreamStatus() == null || snapshot.getUpstreamStatus() < 300)) {
             reference = snapshot.getResponseText();
         }
-        var request = scoringRequest(snapshot.getRequestBody(), outcome.responseText(), reference);
+        var request = scoringRequest(snapshot.getRequestBody(), outcome.responseText(), reference, input.confirmedMaterialBytes());
 
         // 每个执行结果同一时间只接受一次评分。节点中断后租约到期即可重新评分。
         var now = LocalDateTime.now();
@@ -121,7 +140,7 @@ public class EvaluationModelScoring {
         return new Claim(input.resultId(), owner, model, request);
     }
 
-    private ObjectNode scoringRequest(String requestBody, String answer, String reference) {
+    private ObjectNode scoringRequest(String requestBody, String answer, String reference, Integer confirmedMaterialBytes) {
         var material = mapper.createObjectNode();
         var conversation = material.putArray("conversation");
         boolean hasQuestion = false;
@@ -138,8 +157,9 @@ public class EvaluationModelScoring {
         material.put("candidateAnswer", answer);
         if (reference != null && !reference.isBlank()) material.put("referenceAnswer", reference);
         String content = store.json(material);
-        if (content.getBytes(StandardCharsets.UTF_8).length > MAX_MATERIAL_BYTES)
-            throw invalid("评分材料超过 64 KB，请使用较短的文本样本");
+        int materialBytes = content.getBytes(StandardCharsets.UTF_8).length;
+        if (materialBytes > MATERIAL_WARNING_BYTES && !Integer.valueOf(materialBytes).equals(confirmedMaterialBytes))
+            throw new ConfirmationRequired(materialBytes);
 
         var request = mapper.createObjectNode().put("stream", false).put("max_tokens", 1024);
         var messages = request.putArray("messages");

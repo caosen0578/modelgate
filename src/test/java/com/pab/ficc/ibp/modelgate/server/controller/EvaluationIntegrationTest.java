@@ -340,6 +340,31 @@ class EvaluationIntegrationTest {
             answer.set("```json\n{\"score\":100,\"reason\":\"回答完整\"}\n```");
             client().post().uri(BASE + "/model-score").bodyValue(grading).exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data.score").isEqualTo(100);
+
+            // 中文材料的字符数小于 64K，UTF-8 字节数仍会超过提示阈值。
+            String longReference = "评".repeat(22_000) + "完整结尾";
+            store.update("UPDATE mg_eval_case SET reference_text=? WHERE id=(SELECT case_id FROM mg_eval_result WHERE id=?)",
+                    longReference, result);
+            var warningBody = client().post().uri(BASE + "/model-score").bodyValue(grading).exchange()
+                    .expectStatus().isEqualTo(409).expectBody()
+                    .jsonPath("$.resultCode").isEqualTo("EVAL_SCORE_CONFIRM_REQUIRED")
+                    .jsonPath("$.resultMessage").value(org.hamcrest.Matchers.containsString("超过 64 KB"))
+                    .returnResult().getResponseBody();
+            int materialBytes = mapper.readTree(warningBody).path("data").path("materialBytes").asInt();
+            assertTrue(materialBytes > 64 * 1024);
+            client().post().uri(BASE + "/model-score")
+                    .bodyValue(Map.of("resultId", result, "modelId", model, "confirmedMaterialBytes", materialBytes - 1))
+                    .exchange().expectStatus().isEqualTo(409);
+            assertEquals(3, calls.get());
+            assertNull(store.one("SELECT model_score_owner FROM mg_eval_result WHERE id=?", result).get("modelScoreOwner"));
+
+            client().post().uri(BASE + "/model-score")
+                    .bodyValue(Map.of("resultId", result, "modelId", model, "confirmedMaterialBytes", materialBytes))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.score").isEqualTo(100);
+            assertEquals(4, calls.get());
+            String material = mapper.readTree(sent.get()).path("messages").path(1).path("content").asText();
+            assertEquals(materialBytes, material.getBytes(StandardCharsets.UTF_8).length);
+            assertEquals(longReference, mapper.readTree(material).path("referenceAnswer").asText());
         } finally {
             if (task != null) {
                 jdbc.update("DELETE FROM mg_eval_result WHERE task_id=?", task);

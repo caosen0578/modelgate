@@ -11,6 +11,7 @@ import com.pab.ficc.ibp.modelgate.server.service.evaluation.EvaluationStore;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -184,10 +185,14 @@ public class EvaluationController {
         return read(() -> { service.score(input); return null; });
     }
 
-    /** 使用指定模型评分，结果独立保存，保留人工评审结论。 */
+    /** 使用指定模型评分。超长材料未确认时返回 409 和实际字节数，确认后才能调用模型。 */
     @PostMapping(UrlConstant.EVALUATION_MODEL_SCORE)
-    public Mono<Result<EvaluationModelScoring.Score>> modelScore(@RequestBody EvaluationModelScoring.Input input) {
-        return modelScoring.score(input).map(Result::success);
+    public Mono<ResponseEntity<Result<?>>> modelScore(@RequestBody EvaluationModelScoring.Input input) {
+        return modelScoring.score(input)
+                .<ResponseEntity<Result<?>>>map(score -> ResponseEntity.ok(Result.success(score)))
+                .onErrorResume(EvaluationModelScoring.ConfirmationRequired.class, warning -> Mono.just(
+                        ResponseEntity.status(HttpStatus.CONFLICT).body(Result.fail(Map.of("materialBytes", warning.materialBytes()),
+                                "EVAL_SCORE_CONFIRM_REQUIRED", warning.getMessage()))));
     }
 
     @GetMapping("/export")
