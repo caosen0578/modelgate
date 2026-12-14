@@ -35,7 +35,8 @@ public final class PersonalAccessRequests {
             Boolean payloadLogEnabled,
             LocalDateTime expiresAt) {}
 
-    public record ImportUsers(@NotEmpty @Size(max = 100) List<@NotNull @Valid Profile> users) {}
+    /** 批量导入按用户逐条写入并返回各行处理结果。 */
+    public record ImportUsers(@NotEmpty List<@NotNull @Valid Profile> users) {}
 
     public record SourceRule(
             @NotBlank @Size(max = AppSubject.UM_MAX_LENGTH) String um,
