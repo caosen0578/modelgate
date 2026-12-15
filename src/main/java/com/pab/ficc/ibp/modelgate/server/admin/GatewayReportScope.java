@@ -7,6 +7,7 @@ import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.RequestPayloadEntity;
 import com.pab.ficc.ibp.modelgate.server.mapper.RequestPayloadMapper;
+import com.pab.ficc.ibp.modelgate.server.registry.ConsulRegistryException;
 import com.pab.ficc.idp.cb.user.api.feign.TeamUsageDirectoryFeignApi;
 import com.pab.ficc.idp.cb.user.api.vo.platform.TeamUsageDirectoryVo;
 import feign.FeignException;
@@ -85,6 +86,9 @@ public class GatewayReportScope {
             if (ex.status() == 403) throw denied();
             log.warn("模型网关查询人员范围失败，用户服务状态={}", ex.status());
             throw unavailable();
+        } catch (ConsulRegistryException ex) {
+            log.warn("模型网关查询人员范围失败，原因={}", ex.getMessage());
+            throw unavailable();
         } catch (JsonProcessingException | IllegalArgumentException | NullPointerException ex) {
             log.warn("模型网关收到无效的人员范围", ex);
             throw unavailable();
@@ -110,6 +114,9 @@ public class GatewayReportScope {
         } catch (FeignException ex) {
             log.warn("刷新接入用户姓名失败，用户服务状态={}", ex.status());
             return Map.of();
+        } catch (ConsulRegistryException ex) {
+            log.warn("刷新接入用户姓名失败，原因={}", ex.getMessage());
+            return Map.of();
         }
     }
 
@@ -123,6 +130,9 @@ public class GatewayReportScope {
         } catch (FeignException ex) {
             if (ex.status() == 400) throw new BusinessException(ErrorCode.INVALID_PARAMETER, "匹配人员过多，请缩小姓名范围");
             log.warn("接入用户姓名搜索暂不可用，用户服务状态={}", ex.status());
+            return List.of();
+        } catch (ConsulRegistryException ex) {
+            log.warn("接入用户姓名搜索暂不可用，原因={}", ex.getMessage());
             return List.of();
         }
     }

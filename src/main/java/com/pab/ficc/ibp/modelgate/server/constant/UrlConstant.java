@@ -56,6 +56,9 @@ public interface UrlConstant {
     /** 优雅退出：置为「不再接流量」并返回 200，随后平台摘流量、再发 SIGTERM */
     String DETECTION_SHUTDOWN = "/shutdown";
 
+    /** 节点 Consul Agent 使用的就绪检查，未就绪或摘流量时返回 503。 */
+    String CONSUL_STATUS = "/actuator/halo/status";
+
     // ===== Controller 基础路径（class-level @RequestMapping）=====
     String MG_MODELS      = "/models";
     String PROVIDER_ADAPTERS = "/provider-adapters";

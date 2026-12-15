@@ -103,15 +103,6 @@ spring:
   #   ⚠️ 若启动后 /v1/** 路由未加载（业务请求 404），说明该版本仍只认旧前缀，
   #      把 server.webflux 这一层去掉即可回退。
   cloud:
-    openfeign:
-      client:
-        config:
-          teamUsageDirectoryFeignApi:
-            # user 服务地址只供管理面查询数据范围及姓名，本地默认连 user 的 18089 端口。
-            url: ${MODELGATE_USER_DIRECTORY_URL:http://127.0.0.1:18089}
-            # 单位毫秒，权限服务异常时管理查询快速失败。
-            connectTimeout: 1500
-            readTimeout: 4000
     gateway:
       server:
         webflux:
@@ -270,6 +261,19 @@ resilience4j:
 # ===== ModelGate 自定义配置 =====
 # 下列参数由本应用启动时加载，修改后随应用重启生效。
 modelgate:
+  # 行内 Consul Agent 注册与发现。仅用于后台注册及 user 服务管理查询。
+  service-registry:
+    enabled: ${MODELGATE_CONSUL_ENABLED:false} # 开启后注册本实例，管理查询通过 Consul 发现 user。
+    host: ${K8S_INSTANCE_HOST_IP:${CONSUL_HOST:127.0.0.1}} # 节点 Agent 地址，优先取 NOVA 注入的宿主机 IP。
+    port: ${CONSUL_PORT:8500} # 节点 Consul Agent 的 HTTP 端口。
+    acl-token: ${MODELGATE_CONSUL_TOKEN:${spring.cloud.consul.discovery.acl-token:}} # 设置环境变量或由行内 Apollo arch.common 注入。
+    service-name: ${MODELGATE_CONSUL_SERVICE_NAME:${spring.application.name}} # ModelGate 的 Consul 注册名。
+    app-id: ${MODELGATE_APP_ID:} # 可选覆盖 x-o-appid，默认读取 server.properties 的 appid，再回退到 app.id。
+    instance-ip: ${MODELGATE_INSTANCE_IP:} # 可选覆盖实例地址，缺省取 server.properties 的 ip 或本机地址。
+    server-properties: ${MODELGATE_SERVER_PROPERTIES:} # 默认按 NOVA 平台路径查找 server.properties，可指定文件。
+    user-service-name: ${MODELGATE_USER_SERVICE_NAME:user} # 必须与 user 服务在当前环境的 Consul 注册名一致。
+    user-directory-url: ${MODELGATE_USER_DIRECTORY_URL:${spring.cloud.openfeign.client.config.teamUsageDirectoryFeignApi.url:http://127.0.0.1:18089}} # 关闭发现时使用的联调地址。
+    user-directory-path: ${MODELGATE_USER_DIRECTORY_PATH:} # 可选覆盖 user 内部接口基路径，默认 /api/user/internal/modelgate/team-usage。
   # 模型评测后台任务及样本容量。
   evaluation:
     enabled: ${MODELGATE_EVALUATION_ENABLED:true} # 开启本实例的评测后台调度，含任务领取和租约续期。
