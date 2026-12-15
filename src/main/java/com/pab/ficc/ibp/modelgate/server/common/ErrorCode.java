@@ -46,6 +46,8 @@ public enum ErrorCode {
     MODEL_DISABLED(403, "Model is disabled"),
     AUTH_EXPIRED(403, "Authorization has expired"),
     ACCESS_DENIED(403, "Client IP or domain not allowed"),
+    DATA_SCOPE_DENIED(403, "记录不在当前账号可见范围"),
+    DATA_SCOPE_UNAVAILABLE(503, "人员数据权限暂不可用，请稍后重试"),
     PERSONAL_ACCESS_DISABLED(403, "个人接入功能未启用"),
     PERSONAL_MODEL_ONLY(403, "个人凭证仅能调用已授权的模型"),
     SYSTEM_ACCESS_ONLY(403, "该接口只管理系统接入，请使用个人接入页面"),

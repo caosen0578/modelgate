@@ -121,7 +121,8 @@ class PersonalAccessIntegrationTest {
             scoped.get().uri("/modelgate/payload/personal/query?headerKeyword=fixture&traceId=" + firstApp)
                     .exchange().expectStatus().isForbidden();
             var foreign = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, secondApp);
-            scoped.get().uri("/modelgate/payload/detail?id=" + foreign).exchange().expectStatus().isForbidden();
+            scoped.get().uri("/modelgate/payload/detail?id=" + foreign).exchange().expectStatus().isForbidden()
+                    .expectBody().jsonPath("$.resultMessage").isEqualTo("记录不在当前账号可见范围");
             scoped.get().uri("/modelgate/payload/personal/detail?id=" + foreign + "&um=" + first)
                     .exchange().expectStatus().isForbidden();
             scoped.get().uri("/modelgate/audit/personal/query?format=csv&modelId=" + model)

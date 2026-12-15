@@ -136,10 +136,10 @@ public class GatewayReportScope {
     }
 
     public static BusinessException denied() {
-        return new BusinessException(ErrorCode.ACCESS_DENIED, "记录不在当前账号可见范围");
+        return new BusinessException(ErrorCode.DATA_SCOPE_DENIED);
     }
 
     private static BusinessException unavailable() {
-        return new BusinessException(ErrorCode.UPSTREAM_CIRCUIT_OPEN, "人员数据权限暂不可用，请稍后重试");
+        return new BusinessException(ErrorCode.DATA_SCOPE_UNAVAILABLE);
     }
 }
