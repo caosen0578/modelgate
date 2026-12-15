@@ -103,6 +103,15 @@ spring:
   #   ⚠️ 若启动后 /v1/** 路由未加载（业务请求 404），说明该版本仍只认旧前缀，
   #      把 server.webflux 这一层去掉即可回退。
   cloud:
+    openfeign:
+      client:
+        config:
+          teamUsageDirectoryFeignApi:
+            # user 服务地址只供管理面查询数据范围及姓名，本地默认连 user 的 18089 端口。
+            url: ${MODELGATE_USER_DIRECTORY_URL:http://127.0.0.1:18089}
+            # 单位毫秒，权限服务异常时管理查询快速失败。
+            connectTimeout: 1500
+            readTimeout: 4000
     gateway:
       server:
         webflux:

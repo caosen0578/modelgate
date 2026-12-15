@@ -23,8 +23,16 @@ public final class PersonalAccessViews {
         }
 
         public static Profile of(AppInfoEntity app, Long authCount, Long credCount) {
-            return new Profile(app.getPersonUm(), app.getAppName(), app.getRemark(),
+            return of(app, authCount, credCount, app.getAppName());
+        }
+
+        public static Profile of(AppInfoEntity app, Long authCount, Long credCount, String name) {
+            return new Profile(app.getPersonUm(), name, app.getRemark(),
                     Boolean.TRUE.equals(app.getEnabled()), app.getCreateTime(), app.getUpdateTime(), authCount, credCount);
+        }
+        /** 替换管理页面显示名，保留接入档案的其余信息。 */
+        public Profile withName(String displayName) {
+            return new Profile(um, displayName, remark, enabled, createTime, updateTime, authCount, credCount);
         }
     }
 

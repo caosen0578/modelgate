@@ -1,6 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.common.AppSubject;
@@ -74,14 +75,16 @@ public class AppScopeResolver {
                 .stream().collect(Collectors.toMap(AppInfoEntity::getAppId, Function.identity()));
     }
 
-    public List<PersonalAccessViews.UserOption> findPersonalUsers(String keyword) {
+    public List<PersonalAccessViews.UserOption> findPersonalUsers(String keyword, GatewayReportScope.View visible) {
         String fragment = keyword.strip().toUpperCase(Locale.ROOT);
         if (!fragment.matches("[A-Z0-9._-]{1,64}")) return List.of();
-        return appMapper.selectPage(new Page<>(1, 20, false), new LambdaQueryWrapper<AppInfoEntity>()
-                        .select(AppInfoEntity::getPersonUm, AppInfoEntity::getAppName)
-                        .eq(AppInfoEntity::getSubjectType, AppSubject.PERSONAL)
-                        .apply("person_um LIKE {0} ESCAPE '!'", "%" + fragment.replace("_", "!_") + "%")
-                        .orderByAsc(AppInfoEntity::getPersonUm)).getRecords().stream()
+        var query = new LambdaQueryWrapper<AppInfoEntity>()
+                .select(AppInfoEntity::getPersonUm, AppInfoEntity::getAppName)
+                .eq(AppInfoEntity::getSubjectType, AppSubject.PERSONAL)
+                .apply("person_um LIKE {0} ESCAPE '!'", "%" + fragment.replace("_", "!_") + "%")
+                .orderByAsc(AppInfoEntity::getPersonUm);
+        visible.restrictPersonalApps(query);
+        return appMapper.selectPage(new Page<>(1, 20, false), query).getRecords().stream()
                 .map(user -> new PersonalAccessViews.UserOption(user.getPersonUm(), user.getAppName()))
                 .toList();
     }

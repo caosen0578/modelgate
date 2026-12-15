@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 
 import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AuditQueryBO;
@@ -63,20 +64,29 @@ public class UsageStatsController {
 
     @GetMapping("/model-usage")
     public Mono<Result<UsageReportViews.Report<UsageReportViews.Model>>> modelUsage(UsageQueryBO query) {
-        return Mono.fromCallable(() -> usageStatsService.modelUsage(query)).subscribeOn(AdminScheduler.get())
+        return GatewayReportScope.read(visible -> {
+            query.restrictTo(visible);
+            return usageStatsService.modelUsage(query);
+        }).subscribeOn(AdminScheduler.get())
                 .timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
 
     @GetMapping("/user-usage")
     public Mono<Result<UsageReportViews.Report<UsageReportViews.User>>> userUsage(UsageQueryBO query, ServerHttpResponse response) {
         response.getHeaders().setCacheControl(CacheControl.noStore());
-        return Mono.fromCallable(() -> usageStatsService.userUsage(query)).subscribeOn(AdminScheduler.get())
+        return GatewayReportScope.read(visible -> {
+            query.restrictTo(visible);
+            return usageStatsService.userUsage(query);
+        }).subscribeOn(AdminScheduler.get())
                 .timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
 
     @GetMapping(value = "/model-usage", params = "format=csv")
     public Mono<ResponseEntity<byte[]>> exportModelUsage(UsageQueryBO query) {
-        return Mono.fromCallable(() -> csv("model-usage.csv", usageStatsService.exportModelUsage(query)))
+        return GatewayReportScope.read(visible -> {
+            query.restrictTo(visible);
+            return csv("model-usage.csv", usageStatsService.exportModelUsage(query));
+        })
                 .subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT);
     }
 
@@ -84,7 +94,10 @@ public class UsageStatsController {
     public Mono<ResponseEntity<byte[]>> exportUserUsage(UsageQueryBO query,
             @RequestParam(value = "detail", defaultValue = "false") boolean detail) {
         String filename = detail ? "user-usage-detail.csv" : "user-usage.csv";
-        return Mono.fromCallable(() -> csv(filename, usageStatsService.exportUserUsage(query, detail)))
+        return GatewayReportScope.read(visible -> {
+            query.restrictTo(visible);
+            return csv(filename, usageStatsService.exportUserUsage(query, detail));
+        })
                 .subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT);
     }
 
@@ -105,7 +118,7 @@ public class UsageStatsController {
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate end) {
 
         setDefaultDates(query, start, end);
-        return Mono.fromCallable(() -> auditQueryService.applicationFilters(query)
+        return GatewayReportScope.read(visible -> auditQueryService.applicationFilters(query, visible)
                         .map(filters -> {
                             if (query.getTrafficType() == null || query.getTrafficType().isBlank()) {
                                 filters.eq(AuditLogEntity::getTrafficType, "model");
@@ -120,7 +133,7 @@ public class UsageStatsController {
     public Mono<Result<Map<String, Object>>> personalUsage(@RequestParam(value = "um", required = false) String um,
                                                            AuditQueryBO query) {
         setDefaultDates(query, null, null);
-        return Mono.fromCallable(() -> auditQueryService.personalFilters(query, um)
+        return GatewayReportScope.read(visible -> auditQueryService.personalFilters(query, um, visible)
                         .map(filters -> buildStats(auditLogMapper.selectFilteredUsageStats(filters)))
                         .orElseGet(this::zeroStats))
                 .subscribeOn(Schedulers.boundedElastic())

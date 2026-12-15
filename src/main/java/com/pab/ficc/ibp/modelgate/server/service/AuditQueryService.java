@@ -1,6 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AuditQueryBO;
@@ -19,7 +20,9 @@ import java.util.Optional;
 public class AuditQueryService {
     private final AppScopeResolver appScopeResolver;
 
-    public Optional<LambdaQueryWrapper<AuditLogEntity>> applicationFilters(AuditQueryBO query) {
+    public Optional<LambdaQueryWrapper<AuditLogEntity>> applicationFilters(AuditQueryBO query, GatewayReportScope.View visible) {
+        // 系统接入日志在网关库只有应用身份，无法用 UM 授权时仅供全量运维查看。
+        if (!visible.all()) return Optional.empty();
         var scope = appScopeResolver.resolve(query.getAppId(), query.getAppCode());
         if (scope.matchNothing()) return Optional.empty();
         return Optional.of(commonFilters(query)
@@ -31,13 +34,15 @@ public class AuditQueryService {
                 .eq(hasText(query.getServiceId()), AuditLogEntity::getServiceId, query.getServiceId()));
     }
 
-    public Optional<LambdaQueryWrapper<AuditLogEntity>> personalFilters(AuditQueryBO query, String um) {
+    public Optional<LambdaQueryWrapper<AuditLogEntity>> personalFilters(AuditQueryBO query, String um, GatewayReportScope.View visible) {
         if (!hasText(um)) {
             LocalDate today = LocalDate.now();
             if (query.getStartTime() == null) query.setStartTime(today.minusDays(30).atStartOfDay());
             if (query.getEndTime() == null) query.setEndTime(today.atTime(LocalTime.MAX));
         }
+        if (hasText(um) && !visible.includes(um)) return Optional.empty();
         var filters = commonFilters(query).eq(AuditLogEntity::getTrafficType, "model");
+        visible.restrictPersonalApps(filters);
         if (!hasText(um)) return Optional.of(filters.apply(AuditLogMapper.PERSONAL_AUDIT_SCOPE));
         var user = appScopeResolver.findPersonalByUm(um);
         return user == null ? Optional.empty() : Optional.of(filters.eq(AuditLogEntity::getAppId, user.getAppId()));

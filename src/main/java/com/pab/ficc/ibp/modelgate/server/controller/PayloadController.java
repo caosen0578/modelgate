@@ -10,6 +10,7 @@ import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.pab.ficc.ibp.modelgate.server.common.PageSupport;
 import com.pab.ficc.ibp.modelgate.server.common.RecordCsv;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.PayloadQueryBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.ReplayPayloadRequestBO;
@@ -85,6 +86,7 @@ public class PayloadController {
     private final ServiceConnectivityService serviceConnectivityService;
     private final RequestHeaderSnapshotter requestHeaderSnapshotter;
     private final AppScopeResolver appScopeResolver;
+    private final GatewayReportScope reportScope;
     private final com.pab.ficc.ibp.modelgate.server.common.ApplicationPaths applicationPaths;
 
     @Value("${modelgate.payload-log.enabled:true}")
@@ -114,11 +116,12 @@ public class PayloadController {
         query.setPageIndex(1);
         query.setPageSize(RecordCsv.BATCH_SIZE);
         validate(query);
-        return Mono.fromCallable(() -> {
+        return GatewayReportScope.read(visible -> {
+            requireHeaderSearch(visible, query.getHeaderKeyword());
             var scope = personal ? appScopeResolver.resolvePersonal(um)
                     : appScopeResolver.resolve(query.getAppId(), query.getAppCode());
             return RecordCsv.response(personal ? "personal-payload.csv" : "payload.csv", RecordCsv.PAYLOAD_HEADER, before -> {
-                var page = doQuery(query, personal, scope, before);
+                var page = doQuery(query, personal, scope, visible, before, true);
                 var ids = page.getRecords().stream().map(PayloadListVO::getAppId).toList();
                 var users = personal ? appScopeResolver.personalUsersByAppId(ids) : Map.<String, AppInfoEntity>of();
                 var codes = personal ? Map.<String, String>of() : appScopeResolver.appCodeByAppId(ids);
@@ -143,9 +146,9 @@ public class PayloadController {
         PayloadQueryBO q = query != null ? query : new PayloadQueryBO();
         // 校验放在 Mono 外：参数错误应当立刻返回，不必占用 boundedElastic 线程
         validate(q);
-        return Mono.fromCallable(() -> {
+        return GatewayReportScope.read(visible -> {
                     var scope = appScopeResolver.resolve(q.getAppId(), q.getAppCode());
-                    return toPageVo(doQuery(q, false, scope));
+                    return toPageVo(doQuery(q, false, scope, visible, null, false));
                 })
                 .subscribeOn(AdminScheduler.get())
                 .timeout(AdminScheduler.REQUEST_TIMEOUT)
@@ -154,7 +157,7 @@ public class PayloadController {
 
     @GetMapping("/personal/users")
     public Mono<Result<List<PersonalAccessViews.UserOption>>> personalUsers(@RequestParam("keyword") String keyword) {
-        return Mono.fromCallable(() -> appScopeResolver.findPersonalUsers(keyword))
+        return GatewayReportScope.read(visible -> appScopeResolver.findPersonalUsers(keyword, visible))
                 .subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
 
@@ -163,8 +166,8 @@ public class PayloadController {
                                                              PayloadQueryBO query, ServerHttpResponse response) {
         validate(query);
         response.getHeaders().setCacheControl(CacheControl.noStore());
-        return Mono.fromCallable(() -> {
-                    var page = doQuery(query, true, appScopeResolver.resolvePersonal(um));
+        return GatewayReportScope.read(visible -> {
+                    var page = doQuery(query, true, appScopeResolver.resolvePersonal(um), visible, null, false);
                     var users = appScopeResolver.personalUsersByAppId(
                             page.getRecords().stream().map(PayloadListVO::getAppId).toList());
                     return PageVo.of(page, item -> {
@@ -183,13 +186,16 @@ public class PayloadController {
     public Mono<Result<PayloadDetailVO>> personalDetail(@RequestParam("um") String um, @RequestParam("id") Long id,
                                                          ServerHttpResponse response) {
         response.getHeaders().setCacheControl(CacheControl.noStore());
-        return Mono.fromCallable(() -> {
+        return GatewayReportScope.read(visible -> {
+                    if (!visible.includes(um)) throw GatewayReportScope.denied();
+                    reportScope.requirePayload(visible, id);
                     var user = appScopeResolver.requirePersonalByUm(um);
                     var item = payloadMapper.selectScopedDetail(id, user.getAppId());
                     if (item == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "该用户的报文不存在或已清理");
                     item.setAppId(null);
                     item.setUm(user.getPersonUm());
                     item.setPersonName(user.getAppName());
+                    if (!visible.all()) item.setRequestHeaders(null);
                     return item;
                 }).subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
@@ -198,13 +204,15 @@ public class PayloadController {
     @GetMapping(UrlConstant.DETAIL)
     public Mono<Result<PayloadDetailVO>> detail(
             @Parameter(description = "报文记录主键 id") @RequestParam(name = "id") Long id) {
-        return Mono.fromCallable(() -> {
+        return GatewayReportScope.read(visible -> {
+                    reportScope.requirePayload(visible, id);
                     PayloadDetailVO vo = payloadMapper.selectDetailById(id);
                     if (vo == null) {
                         // 报文保留期只有几天，查不到多半是已被清理而非 id 写错，提示要说清楚
                         throw new BusinessException(ErrorCode.INVALID_PARAMETER,
                                 "报文不存在或已过保留期被清理: id=" + id);
                     }
+                    if (!visible.all()) vo.setRequestHeaders(null);
                     return vo;
                 })
                 .subscribeOn(AdminScheduler.get())
@@ -236,7 +244,8 @@ public class PayloadController {
 
         ReplayPayloadRequestBO body = req == null ? new ReplayPayloadRequestBO() : req;
 
-        return Mono.fromCallable(() -> {
+        return GatewayReportScope.read(visible -> {
+                    reportScope.requirePayload(visible, id);
                     PayloadDetailVO p = payloadMapper.selectDetailById(id);
                     if (p == null) {
                         throw new BusinessException(ErrorCode.INVALID_PARAMETER,
@@ -477,16 +486,13 @@ public class PayloadController {
      * 同一毫秒可写入多条，只按 create_time 排会在翻页时出现重复行/漏行，
      * 必须补一个唯一列做次级排序。
      */
-    private IPage<PayloadListVO> doQuery(PayloadQueryBO q, boolean personal, AppScopeResolver.AppScope scope) {
-        return doQuery(q, personal, scope, null, false);
-    }
-
-    private IPage<PayloadListVO> doQuery(PayloadQueryBO q, boolean personal, AppScopeResolver.AppScope scope, Long before) {
-        return doQuery(q, personal, scope, before, true);
+    /** 原始请求头可能保留凭证，全文和检索仅供全量运维查看。 */
+    private static void requireHeaderSearch(GatewayReportScope.View visible, String keyword) {
+        if (!visible.all() && notBlank(keyword)) throw GatewayReportScope.denied();
     }
 
     private IPage<PayloadListVO> doQuery(PayloadQueryBO q, boolean personal, AppScopeResolver.AppScope scope,
-                                        Long before, boolean exporting) {
+                                        GatewayReportScope.View visible, Long before, boolean exporting) {
         String modelId      = q.getModelId();
         String traceId      = q.getTraceId();
         String finishReason = q.getFinishReason();
@@ -494,8 +500,9 @@ public class PayloadController {
         String keyword      = q.getKeyword();
         String requestKeyword = q.getRequestKeyword();
         String headerKeyword = q.getHeaderKeyword();
+        requireHeaderSearch(visible, headerKeyword);
 
-        if (scope.matchNothing()) {
+        if (scope.matchNothing() || (!personal && !visible.all())) {
             // 未匹配的应用或 UM 必须返回空页，避免退化成全量查询。
             return new Page<>(q.getPageIndex(), q.getPageSize());
         }
@@ -517,6 +524,8 @@ public class PayloadController {
                 .eq(q.getUpstreamStatus() != null, RequestPayloadEntity::getUpstreamStatus, q.getUpstreamStatus())
                 .ge(q.getStartTime() != null,      RequestPayloadEntity::getCreateTime,     q.getStartTime())
                 .le(q.getEndTime() != null,        RequestPayloadEntity::getCreateTime,     q.getEndTime());
+
+        if (personal) visible.restrictPersonalApps(w);
 
         // traceId 按前缀匹配：列表展示的是截断值（前 12 字符），全等的话用户复制界面上看到的
         // 内容来筛选永远查不到。前缀匹配在 idx_trace_id 上是范围扫描，索引仍然生效。

@@ -76,6 +76,7 @@ public class UsageStatsService {
         previousQuery.setAppId(query.getAppId());
         previousQuery.setModelId(query.getModelId());
         previousQuery.setModelIds(query.getModelIds());
+        previousQuery.restrictTo(query.getVisible());
         var previousTotals = mapper.previousTotals(previousQuery);
         var previous = new Comparison(previousQuery.getStartTime(), previousQuery.getEndTime(), previousTotals.requests(),
                 previousTotals.tokens(), previousTotals.activeCount(), previousTotals.activeApplications(),
@@ -122,6 +123,7 @@ public class UsageStatsService {
             String um = personalKey ? group.personUm().toUpperCase(Locale.ROOT)
                     : (group.codebuddyUserId() == null ? null : codeBuddyUsers.get(group.codebuddyUserId()));
             if (selectedUm != null && !selectedUm.equals(um)) continue;
+            if (query.getVisible() != null && !query.getVisible().includes(um)) continue;
             if (um == null || um.isBlank()) {
                 String reason;
                 if (personalKey) reason = "MISSING_PERSON_UM";

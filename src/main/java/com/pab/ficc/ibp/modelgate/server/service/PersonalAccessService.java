@@ -60,19 +60,30 @@ public class PersonalAccessService {
     }
 
     public PageVo<PersonalAccessViews.Profile> page(AppQueryBO query) {
+        return page(query, ignored -> Map.of(), ignored -> List.of());
+    }
+
+    /** 名称由调用方按本次管理员身份批量补足，使用同一主档姓名查找匹配的 UM。 */
+    public PageVo<PersonalAccessViews.Profile> page(AppQueryBO query,
+            java.util.function.Function<List<String>, Map<String, String>> names,
+            java.util.function.Function<String, List<String>> search) {
         String keyword = query.getKeyword() == null ? "" : query.getKeyword().strip();
+        var matches = keyword.isEmpty() ? List.<String>of() : search.apply(keyword);
         IPage<AppInfoEntity> page = appMapper.selectPage(new Page<>(query.getPageIndex(), query.getPageSize()),
                 new LambdaQueryWrapper<AppInfoEntity>()
                         .eq(AppInfoEntity::getSubjectType, AppSubject.PERSONAL)
                         .and(!keyword.isEmpty(), w -> w.like(AppInfoEntity::getPersonUm, keyword)
-                                .or().like(AppInfoEntity::getAppName, keyword))
+                                .or().like(AppInfoEntity::getAppName, keyword)
+                                .or(!matches.isEmpty()).in(!matches.isEmpty(), AppInfoEntity::getPersonUm, matches))
                         .eq(query.getEnabled() != null, AppInfoEntity::getEnabled, query.getEnabled())
                         .orderByDesc(AppInfoEntity::getId));
         List<String> ids = page.getRecords().stream().map(AppInfoEntity::getAppId).toList();
         Map<String, Long> authCounts = modelAuthService.countByAppId(ids);
         Map<String, Long> credCounts = credentialService.countByAppId(ids);
+        var latest = names.apply(page.getRecords().stream().map(AppInfoEntity::getPersonUm).toList());
         return PageVo.of(page, app -> PersonalAccessViews.Profile.of(app, authCounts.getOrDefault(app.getAppId(), 0L),
-                credCounts.getOrDefault(app.getAppId(), 0L)));
+                credCounts.getOrDefault(app.getAppId(), 0L),
+                latest.getOrDefault(app.getPersonUm().toLowerCase(java.util.Locale.ROOT), app.getAppName())));
     }
 
     public PersonalAccessViews.Profile detail(String um) {

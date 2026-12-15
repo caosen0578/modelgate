@@ -1,6 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.ModelMonitorView;
 import com.pab.ficc.ibp.modelgate.server.service.monitor.ModelMonitorQueryService;
 import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
@@ -25,10 +26,12 @@ import java.time.Duration;
 @RequestMapping(UrlConstant.MG_PAYLOAD)
 public class PayloadModelStatusController {
     private final ModelMonitorQueryService monitor;
+    private final GatewayReportScope reportScope;
     private final Scheduler scheduler = Schedulers.newBoundedElastic(2, 12, "mg-model-monitor-read");
 
-    public PayloadModelStatusController(ModelMonitorQueryService monitor) {
+    public PayloadModelStatusController(ModelMonitorQueryService monitor, GatewayReportScope reportScope) {
         this.monitor = monitor;
+        this.reportScope = reportScope;
     }
 
     @Operation(summary = "查看应用报文的模型状态")
@@ -49,7 +52,11 @@ public class PayloadModelStatusController {
     private Mono<Result<ModelMonitorView>> read(long id, String um, boolean current, ServerHttpResponse response) {
         response.getHeaders().setCacheControl(CacheControl.noStore());
         if (id <= 0) return Mono.error(new BusinessException(ErrorCode.INVALID_PARAMETER, "报文 ID 无效"));
-        return Mono.fromCallable(() -> monitor.lookup(id, um, current))
+        return GatewayReportScope.read(visible -> {
+                    if (um != null && !visible.includes(um)) throw GatewayReportScope.denied();
+                    reportScope.requirePayload(visible, id);
+                    return monitor.lookup(id, um, current);
+                })
                 .subscribeOn(scheduler)
                 .timeout(Duration.ofSeconds(6))
                 .map(Result::success);

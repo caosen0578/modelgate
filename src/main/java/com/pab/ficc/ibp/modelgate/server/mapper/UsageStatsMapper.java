@@ -31,6 +31,22 @@ public interface UsageStatsMapper {
             """;
     String MODEL_FILTERS = FILTERS + """
             <if test="q.appId != null and q.appId != ''">AND a.app_id = #{q.appId}</if>
+            <if test="q.visible != null and !q.visible.all">
+                AND a.app_id IN (SELECT ps.app_id FROM mg_app ps WHERE ps.subject_type = 'PERSONAL'
+                    <choose>
+                        <when test="q.visible.umsJson != null">
+                            AND ps.person_um IN (
+                                SELECT u.um FROM JSON_TABLE(#{q.visible.umsJson}, '$[*]' COLUMNS(um VARCHAR(100) PATH '$')) u
+                            )
+                        </when>
+                        <when test="!q.visible.ums.isEmpty()">
+                            AND ps.person_um IN
+                            <foreach collection="q.visible.ums" item="um" open="(" separator="," close=")">#{um}</foreach>
+                        </when>
+                        <otherwise>AND 1 = 0</otherwise>
+                    </choose>
+                )
+            </if>
             """;
     String SYSTEM_APPS = "(SELECT DISTINCT app_id FROM mg_app WHERE subject_type = 'SYSTEM') s ON s.app_id = a.app_id ";
     String TOTAL_TOKENS = "SUM(COALESCE(a.input_tokens, 0) + COALESCE(a.output_tokens, 0))";

@@ -4,6 +4,9 @@ import com.pab.ficc.ibp.domain.base.vo.PageVo;
 import com.pab.ficc.ibp.modelgate.server.common.AdminScheduler;
 import com.pab.ficc.ibp.modelgate.server.common.PageSupport;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import java.util.Locale;
 import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AppQueryBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.ModelQueryBO;
@@ -31,6 +34,7 @@ import java.util.concurrent.Callable;
 @Tag(name = "个人接入", description = "管理员按 UM 管理个人凭证、模型授权和 Token 用量")
 public class PersonalAccessController {
     private final PersonalAccessService personal;
+    private final GatewayReportScope directory;
 
     @Operation(summary = "查询个人接入开关")
     @GetMapping(UrlConstant.META)
@@ -40,21 +44,24 @@ public class PersonalAccessController {
 
     @Operation(summary = "分页查询个人接入")
     @GetMapping(UrlConstant.PAGE)
-    public Mono<Result<PageVo<PersonalAccessViews.Profile>>> page(AppQueryBO query) {
+    public Mono<Result<PageVo<PersonalAccessViews.Profile>>> page(AppQueryBO query, ServerHttpRequest request) {
         PageSupport.validate(query, "个人接入");
-        return read(() -> personal.page(query));
+        var headers = request.getHeaders();
+        return read(() -> personal.page(query, ums -> directory.personalNames(headers, ums),
+                keyword -> directory.personalUmsByName(headers, keyword)));
     }
 
     @Operation(summary = "按 UM 查看个人接入详情")
     @GetMapping(UrlConstant.DETAIL)
-    public Mono<Result<PersonalAccessViews.Profile>> detail(@RequestParam("um") String um) {
-        return read(() -> personal.detail(um));
+    public Mono<Result<PersonalAccessViews.Profile>> detail(@RequestParam("um") String um, ServerHttpRequest request) {
+        return read(() -> latestName(personal.detail(um), request));
     }
 
     @Operation(summary = "开通个人接入")
     @PostMapping(UrlConstant.CREATE)
-    public Mono<Result<PersonalAccessViews.Profile>> create(@RequestBody @Valid PersonalAccessRequests.Profile request) {
-        return read(() -> personal.create(request));
+    public Mono<Result<PersonalAccessViews.Profile>> create(@RequestBody @Valid PersonalAccessRequests.Profile request,
+                                                            ServerHttpRequest http) {
+        return read(() -> latestName(personal.create(request), http));
     }
 
     @Operation(summary = "批量导入个人用户")
@@ -73,8 +80,15 @@ public class PersonalAccessController {
 
     @Operation(summary = "更新个人姓名与备注（不修改 UM）")
     @PutMapping(UrlConstant.UPDATE)
-    public Mono<Result<PersonalAccessViews.Profile>> update(@RequestBody @Valid PersonalAccessRequests.Profile request) {
-        return read(() -> personal.update(request));
+    public Mono<Result<PersonalAccessViews.Profile>> update(@RequestBody @Valid PersonalAccessRequests.Profile request,
+                                                            ServerHttpRequest http) {
+        return read(() -> latestName(personal.update(request), http));
+    }
+
+    /** 保存后的回显和列表、详情使用同一个姓名口径。 */
+    private PersonalAccessViews.Profile latestName(PersonalAccessViews.Profile profile, ServerHttpRequest request) {
+        var names = directory.personalNames(request.getHeaders(), List.of(profile.um()));
+        return profile.withName(names.getOrDefault(profile.um().toLowerCase(Locale.ROOT), profile.name()));
     }
 
     @Operation(summary = "启用/停用个人接入")

@@ -70,6 +70,16 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- 管理面复用用户服务的汇报范围和姓名 Feign 合同。 -->
+        <dependency>
+            <groupId>com.pab.ficc.idp</groupId>
+            <artifactId>idp-cb-user-api</artifactId>
+            <version>1.0.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-openfeign</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>

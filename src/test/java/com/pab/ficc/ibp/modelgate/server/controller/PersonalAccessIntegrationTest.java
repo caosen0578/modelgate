@@ -1,6 +1,11 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
 import com.pab.ficc.ibp.modelgate.server.admin.PersonalSourcePolicy;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScopeFilter;
+import com.pab.ficc.idp.cb.user.api.feign.TeamUsageDirectoryFeignApi;
+import com.pab.ficc.idp.cb.user.api.vo.platform.TeamUsageDirectoryVo;
+import java.util.Set;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -83,6 +88,59 @@ class PersonalAccessIntegrationTest {
     @Autowired PersonalAccessService personalAccessService;
     @Autowired CacheProvider cacheProvider;
     @Autowired AccessRuleMapper accessRuleMapper;
+
+    @Test
+    void guardsOriginalReportRoutesAndResolvesLatestAccessNames() {
+        var jdbc = new JdbcTemplate(dataSource);
+        String first = "VISIBILITY_A";
+        String second = "VISIBILITY_B";
+        var model = "mgqa-visibility";
+        personalAccessService.create(new com.pab.ficc.ibp.modelgate.server.domain.bo.PersonalAccessRequests.Profile(first, "旧姓名", null));
+        personalAccessService.create(new com.pab.ficc.ibp.modelgate.server.domain.bo.PersonalAccessRequests.Profile(second, "其他人", null));
+        String firstApp = jdbc.queryForObject("SELECT app_id FROM mg_app WHERE person_um = ?", String.class, first);
+        String secondApp = jdbc.queryForObject("SELECT app_id FROM mg_app WHERE person_um = ?", String.class, second);
+        try {
+            for (String appId : List.of(firstApp, secondApp)) {
+                jdbc.update("INSERT INTO mg_audit_log (trace_id, app_id, model_id, input_tokens, token_source) VALUES (?, ?, ?, 9, 'usage')",
+                        appId, appId, model);
+                jdbc.update("INSERT INTO mg_request_payload (trace_id, app_id, model_id, request_body, request_headers) VALUES (?, ?, ?, ?, ?)",
+                        appId, appId, model, "测试报文", "{\"Authorization\":\"fixture\"}");
+            }
+            var scoped = reportClient("fixture-user");
+            for (String path : List.of("/modelgate/audit/personal/query", "/modelgate/payload/personal/query")) {
+                scoped.get().uri(path + "?modelId=" + model).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.total").isEqualTo(1);
+                scoped.get().uri(path + "?modelId=" + model + "&um=" + second).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.total").isEqualTo(0);
+            }
+            scoped.get().uri("/modelgate/stats/model-usage?modelId=" + model + "&dashboard=true").exchange()
+                    .expectStatus().isOk().expectBody().jsonPath("$.data.totals.totalTokens").isEqualTo(9);
+            var own = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, firstApp);
+            scoped.get().uri("/modelgate/payload/personal/detail?id=" + own + "&um=" + first)
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.requestHeaders").doesNotExist();
+            scoped.get().uri("/modelgate/payload/personal/query?headerKeyword=fixture&traceId=" + firstApp)
+                    .exchange().expectStatus().isForbidden();
+            var foreign = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, secondApp);
+            scoped.get().uri("/modelgate/payload/detail?id=" + foreign).exchange().expectStatus().isForbidden();
+            scoped.get().uri("/modelgate/payload/personal/detail?id=" + foreign + "&um=" + first)
+                    .exchange().expectStatus().isForbidden();
+            scoped.get().uri("/modelgate/audit/personal/query?format=csv&modelId=" + model)
+                    .exchange().expectStatus().isOk().expectBody(String.class).value(csv -> {
+                        assertTrue(csv.contains(first));
+                        assertFalse(csv.contains(second));
+                    });
+            reportClient(null).get().uri("/modelgate/stats/model-usage").exchange().expectStatus().isUnauthorized();
+            client().get().uri(PERSONAL + "/detail?um=" + first).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.name").isEqualTo("新姓名");
+            client().get().uri(builder -> builder.path(PERSONAL + "/page").queryParam("keyword", "新姓名").build())
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.total").isEqualTo(1)
+                    .jsonPath("$.data.items[0].name").isEqualTo("新姓名");
+        } finally {
+            jdbc.update("DELETE FROM mg_request_payload WHERE model_id = ?", model);
+            jdbc.update("DELETE FROM mg_audit_log WHERE model_id = ?", model);
+            jdbc.update("DELETE FROM mg_app WHERE person_um IN (?, ?)", first, second);
+        }
+    }
 
     @Test
     void applicationYamlExposesPersonalAccessSwitch() throws Exception {
@@ -914,8 +972,14 @@ class PersonalAccessIntegrationTest {
     }
 
     private WebTestClient client() {
-        return WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
-                .responseTimeout(Duration.ofSeconds(8)).build();
+        return reportClient("fixture-admin");
+    }
+
+    private WebTestClient reportClient(String identity) {
+        var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
+                .responseTimeout(Duration.ofSeconds(8));
+        if (identity != null) client.defaultHeader(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identity);
+        return client.build();
     }
 
     private JsonNode issue(String um) throws Exception {
@@ -956,7 +1020,7 @@ class PersonalAccessIntegrationTest {
     @SpringBootConfiguration
     @EnableAutoConfiguration(exclude = {DataSourceAutoConfiguration.class, DataSourceTransactionManagerAutoConfiguration.class})
     @Import({TdsqlMybatisPlusConfig.class, AuditFieldMetaObjectHandler.class, DefaultOperatorProvider.class,
-            ApplicationPaths.class, PersonalSourcePolicy.class,
+            ApplicationPaths.class, PersonalSourcePolicy.class, GatewayReportScope.class, GatewayReportScopeFilter.class,
             JacksonConfig.class, CryptoService.class, GatewayCacheManager.class, RateLimitService.class,
             AppService.class, CredentialService.class, AccessRuleService.class, ModelAuthService.class,
             ServiceAuthService.class, ModelService.class, AppScopeResolver.class, PersonalAccessService.class,
@@ -995,6 +1059,21 @@ class PersonalAccessIntegrationTest {
                     jdbc.execute("ALTER TABLE " + alter.group(1) + " " + column);
             }
             return ds;
+        }
+
+        @Bean TeamUsageDirectoryFeignApi directory() {
+            var client = mock(TeamUsageDirectoryFeignApi.class);
+            when(client.gatewayDirectory(eq("fixture-admin"), anyString())).thenAnswer(call ->
+                    new TeamUsageDirectoryVo("fixture-admin", "ALL", Set.of(call.getArgument(1), TeamUsageDirectoryVo.ALL_DATA), List.of()));
+            when(client.gatewayDirectory(eq("fixture-user"), anyString())).thenAnswer(call ->
+                    new TeamUsageDirectoryVo("VISIBILITY_A", "SELF", Set.of(call.<String>getArgument(1)), List.of(
+                            new TeamUsageDirectoryVo.Person("VISIBILITY_A", "新姓名", null, null, null, null, null, null, null, 0))));
+            when(client.personalNames(anyString(), anyList(), isNull())).thenAnswer(call -> {
+                List<String> ums = call.getArgument(1);
+                return ums.contains("VISIBILITY_A") ? Map.of("visibility_a", "新姓名") : Map.of();
+            });
+            when(client.personalNames(anyString(), anyList(), eq("新姓名"))).thenReturn(Map.of("visibility_a", "新姓名"));
+            return client;
         }
 
         @Bean CacheProvider isolatedRedis() { return mock(CacheProvider.class); }

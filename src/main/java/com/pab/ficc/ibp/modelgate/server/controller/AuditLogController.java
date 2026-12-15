@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -57,8 +58,9 @@ public class AuditLogController {
     }
 
     private Mono<ResponseEntity<Flux<byte[]>>> export(AuditQueryBO query, String um, boolean personal) {
-        return Mono.fromCallable(() -> {
-            var base = personal ? auditQueryService.personalFilters(query, um) : auditQueryService.applicationFilters(query);
+        return GatewayReportScope.read(visible -> {
+            var base = personal ? auditQueryService.personalFilters(query, um, visible)
+                    : auditQueryService.applicationFilters(query, visible);
             // 先解析并校验筛选条件，再发送下载响应。
             return RecordCsv.response(personal ? "personal-audit.csv" : "audit.csv", RecordCsv.AUDIT_HEADER, before -> {
                 if (base.isEmpty()) return List.<AuditLogVO>of();
@@ -90,8 +92,8 @@ public class AuditLogController {
         // mg_audit_log 保留 90 天、是全库增长最快的表，这里的护栏最要紧：
         // 实测未加护栏时 pageSize=100000 会返回整张表（HTTP 200 / 2.8s / 1.7MB）
         PageSupport.validate(query, "审计日志");
-        return Mono.fromCallable(() -> {
-                    IPage<AuditLogEntity> page = auditQueryService.applicationFilters(query)
+        return GatewayReportScope.read(visible -> {
+                    IPage<AuditLogEntity> page = auditQueryService.applicationFilters(query, visible)
                             .map(filters -> selectPage(query, filters))
                             .orElseGet(() -> new Page<>(query.getPageIndex(), query.getPageSize()));
                     // 应用编码不在审计表里，按当前页 appId 一次性批量反查后回填（不是 N+1）。
@@ -111,7 +113,7 @@ public class AuditLogController {
 
     @GetMapping("/personal/users")
     public Mono<Result<List<PersonalAccessViews.UserOption>>> personalUsers(@RequestParam("keyword") String keyword) {
-        return Mono.fromCallable(() -> appScopeResolver.findPersonalUsers(keyword))
+        return GatewayReportScope.read(visible -> appScopeResolver.findPersonalUsers(keyword, visible))
                 .subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
 
@@ -119,8 +121,8 @@ public class AuditLogController {
     public Mono<Result<PageVo<AuditLogVO>>> personalQuery(@RequestParam(value = "um", required = false) String um,
                                                           AuditQueryBO query) {
         PageSupport.validate(query, "个人审计日志");
-        return Mono.fromCallable(() -> {
-                    IPage<AuditLogEntity> page = auditQueryService.personalFilters(query, um)
+        return GatewayReportScope.read(visible -> {
+                    IPage<AuditLogEntity> page = auditQueryService.personalFilters(query, um, visible)
                             .map(filters -> selectPage(query, filters))
                             .orElseGet(() -> new Page<>(query.getPageIndex(), query.getPageSize()));
                     var users = appScopeResolver.personalUsersByAppId(
