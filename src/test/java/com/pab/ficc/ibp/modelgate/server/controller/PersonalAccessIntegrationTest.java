@@ -42,6 +42,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -88,6 +89,20 @@ class PersonalAccessIntegrationTest {
     @Autowired PersonalAccessService personalAccessService;
     @Autowired CacheProvider cacheProvider;
     @Autowired AccessRuleMapper accessRuleMapper;
+
+    @Test
+    void rejectsReportRequestsWithoutOneGatewayIdentity() {
+        var anonymous = reportClient(null);
+        for (String path : List.of("/modelgate/audit/query", "/modelgate/payload/query", "/modelgate/stats/usage")) {
+            anonymous.get().uri(path).header(HttpHeaders.AUTHORIZATION, TeamUsageDirectoryVo.AUDIT_MENU)
+                    .exchange().expectStatus().isUnauthorized().expectBody()
+                    .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("未收到 Ibp-Dih-User")));
+        }
+        anonymous.get().uri("/modelgate/audit/query")
+                .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, "fixture-admin", "fixture-user")
+                .exchange().expectStatus().isUnauthorized().expectBody()
+                .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("Ibp-Dih-User 为空或重复")));
+    }
 
     @Test
     void guardsOriginalReportRoutesAndResolvesLatestAccessNames() {

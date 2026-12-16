@@ -43,10 +43,8 @@ spring:
   webflux:
     # 应用统一文根；SLB/容器平台保留此段，Controller 和 Gateway Path 不重复拼接。
     base-path: /modelgate
-  # ⚠️ 必须留在 application.yml，不能只写在 bootstrap.yml：
-  #    spring-cloud-starter-bootstrap 已随 Apollo/Consul 一并移除，Spring Cloud 2020+ 起
-  #    没有这个依赖就**根本不读 bootstrap.yml**（该文件目前整体是死配置）。
-  #    此处的值供 logback 的 APP_NAME（日志文件名与 JSON 字段 app）与启动提示使用。
+  # 应用名供日志和启动提示使用，必须放在本地和行内部署都加载的 application.yml。
+  # bootstrap.yaml 供行内 Apollo 接入读取配置命名空间。
   application:
     name: modelgate
   lifecycle:
@@ -273,7 +271,7 @@ modelgate:
     server-properties: ${MODELGATE_SERVER_PROPERTIES:} # 默认按 NOVA 平台路径查找 server.properties，可指定文件。
     user-service-name: ${MODELGATE_USER_SERVICE_NAME:user} # 必须与 user 服务在当前环境的 Consul 注册名一致。
     user-directory-url: ${MODELGATE_USER_DIRECTORY_URL:${spring.cloud.openfeign.client.config.teamUsageDirectoryFeignApi.url:http://127.0.0.1:18089}} # 关闭发现时使用的联调地址。
-    user-directory-path: ${MODELGATE_USER_DIRECTORY_PATH:} # 可选覆盖 user 内部接口基路径，默认 /api/user/internal/modelgate/team-usage。
+    user-directory-path: ${MODELGATE_USER_DIRECTORY_PATH:} # 可选覆盖 Feign 目标基路径。行内方法已带内部前缀时用 /api/user，本地短路径由客户端补齐。
   # 模型评测后台任务及样本容量。
   evaluation:
     enabled: ${MODELGATE_EVALUATION_ENABLED:true} # 开启本实例的评测后台调度，含任务领取和租约续期。

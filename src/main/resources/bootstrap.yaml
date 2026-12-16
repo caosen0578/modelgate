@@ -1,0 +1,5 @@
+apollo:
+  bootstrap:
+    enabled: true
+    # 行内 Apollo 的 arch.common 提供 Consul ACL Token（spring.cloud.consul.discovery.acl-token）。
+    namespaces: application,arch.common,tdsql_datasource_config.yaml,app.config.yaml

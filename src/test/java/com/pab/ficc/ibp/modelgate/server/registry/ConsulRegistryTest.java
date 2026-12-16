@@ -113,7 +113,9 @@ class ConsulRegistryTest {
             var tags = new ArrayList<String>();
             body.path("Tags").forEach(tag -> tags.add(tag.asText()));
             assertThat(tags).contains("appId=test-app", "pab.instance.env=test", "pab.instance.idc=sz",
-                    "pab.instance.subenv=uat", "pab.instance.zone=z1", "management.base-path = /modelgate/actuator");
+                    "pab.instance.subenv=uat", "pab.instance.zone=z1", "com.pab.halo.version=4.0.0", "cluster=default",
+                    "management.base-path=/modelgate/actuator", "management.port=28765",
+                    "servlet.server=nettyReactiveWebServerFactory", "service.type=server");
             var check = body.path("Check");
             assertThat(check.path("HTTP").asText())
                     .isEqualTo("http://10.0.0.7:28765/modelgate/actuator/halo/status?service=bank-modelgate");
@@ -147,11 +149,16 @@ class ConsulRegistryTest {
                     """.formatted(port(), port()));
         });
         String path = "/api/user/internal/modelgate/team-usage";
+        String directoryResponse = """
+                {"actorUm":"TEST","mode":"SELF","grants":["c90024500"],"people":[{"um":"TEST","name":"测试用户"}]}
+                """;
+        http.createContext(path + "/directory", exchange -> {
+            received.add(call(exchange));
+            respond(exchange, 200, directoryResponse);
+        });
         http.createContext(path + "/gateway-directory", exchange -> {
             received.add(call(exchange));
-            respond(exchange, 200, """
-                    {"actorUm":"TEST","mode":"SELF","grants":["c90024500"],"people":[{"um":"TEST","name":"测试用户"}]}
-                    """);
+            respond(exchange, 200, directoryResponse);
         });
         http.createContext(path + "/personal-names", exchange -> {
             var request = call(exchange);
@@ -169,6 +176,7 @@ class ConsulRegistryTest {
         try (var spring = clientContext(Map.of("enabled", "true", "port", Integer.toString(port()),
                 "acl-token", ACL, "app-id", APP_ID, "user-service-name", "bank-user"))) {
             var client = spring.getBean(TeamUsageDirectoryFeignApi.class);
+            assertThat(client.directory(IDENTITY).actorUm()).isEqualTo("TEST");
             var scope = client.gatewayDirectory(IDENTITY, "c90024500");
             assertThat(scope.actorUm()).isEqualTo("TEST");
             assertThat(scope.people().get(0).name()).isEqualTo("测试用户");
@@ -179,16 +187,16 @@ class ConsulRegistryTest {
 
         var sent = new ArrayList<Call>();
         received.drainTo(sent);
-        assertThat(sent).extracting(Call::uri).containsExactly(HEALTH + "?passing=true",
+        assertThat(sent).extracting(Call::uri).containsExactly(HEALTH + "?passing=true", path + "/directory",
                 path + "/gateway-directory?menu=c90024500", path + "/personal-names", path + "/personal-names?keyword=reject");
         assertThat(sent.get(0).token()).isEqualTo(ACL);
         assertThat(sent.get(0).appId()).isEqualTo(APP_ID);
-        assertThat(sent.subList(1, 4)).allSatisfy(request -> {
+        assertThat(sent.subList(1, sent.size())).allSatisfy(request -> {
             assertThat(request.identity()).isEqualTo(IDENTITY);
             assertThat(request.token()).isNull();
             assertThat(request.appId()).isNull();
         });
-        assertThat(sent.get(2).body()).isEqualTo("[\"TEST\"]");
+        assertThat(sent.get(3).body()).isEqualTo("[\"TEST\"]");
     }
 
     @Test

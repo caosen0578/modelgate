@@ -29,6 +29,8 @@ import java.util.concurrent.TimeUnit;
 @ConditionalOnProperty(prefix = "modelgate.service-registry", name = "enabled", havingValue = "true")
 class ModelGateServiceRegistration {
     private static final long RECHECK_SECONDS = 30;
+    /** 平台按此标签识别实例，版本随行内 framework-bom 的 halo.version 调整。 */
+    private static final String HALO_VERSION = "4.0.0";
     private static final DateTimeFormatter REGISTERED_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private final ConsulAgent agent;
     private final ServiceRegistryProperties config;
@@ -108,12 +110,12 @@ class ModelGateServiceRegistration {
                 Map.of("HTTP", health, "Method", "GET", "Interval", "10s", "Timeout", "5s", "DeregisterCriticalServiceAfter", "30m"));
     }
 
-    /** 对齐平台实例标签，并记录 Netty 实际管理路径和端口。 */
+    /** 平台按无空格的键值对识别框架版本和实例路由，管理路径带实际 WebFlux 文根。 */
     private List<String> tags(ConsulAgent.Metadata meta, int port) {
-        var tags = new ArrayList<>(List.of("com.pab.halo.version = 3.3", "nodsu", "cluster = default",
-                "com.pab.halo.register.time = " + REGISTERED_AT.format(LocalDateTime.now()),
-                "management.base-path = " + paths.publicPath("/actuator"), "management.port = " + port,
-                "servlet.server = nettyReactiveWebServerFactory", "service.type = server"));
+        var tags = new ArrayList<>(List.of("com.pab.halo.version=" + HALO_VERSION, "nodsu", "cluster=default",
+                "com.pab.halo.register.time=" + REGISTERED_AT.format(LocalDateTime.now()),
+                "management.base-path=" + paths.publicPath("/actuator"), "management.port=" + port,
+                "servlet.server=nettyReactiveWebServerFactory", "service.type=server"));
         add(tags, "appId", meta.appId());
         add(tags, "pab.instance.env", meta.env());
         add(tags, "pab.instance.idc", meta.idc());

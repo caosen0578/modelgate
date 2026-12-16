@@ -137,10 +137,15 @@ public class GatewayReportScope {
         }
     }
 
+    /** 在发起 Feign 前检查入口网关注入的身份头。报错只包含头名，避免记录身份内容。 */
     private static String requiredIdentity(HttpHeaders headers) {
-        var values = headers.get(TeamUsageDirectoryFeignApi.IDENTITY_HEADER);
-        if (values == null || values.size() != 1 || values.get(0).isBlank()) {
-            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "缺少有效的网关登录身份");
+        String header = TeamUsageDirectoryFeignApi.IDENTITY_HEADER;
+        var values = headers.get(header);
+        if (values == null || values.isEmpty()) {
+            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "缺少有效的网关登录身份（未收到 " + header + "）");
+        }
+        if (values.size() != 1 || values.get(0).isBlank()) {
+            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "缺少有效的网关登录身份（" + header + " 为空或重复）");
         }
         return values.get(0);
     }

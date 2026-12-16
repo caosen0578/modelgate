@@ -33,28 +33,40 @@ public class UserDirectoryFeignConfig {
     public TeamUsageDirectoryFeignApi teamUsageDirectoryFeignApi(ObjectMapper mapper, UserDirectoryEndpoint endpoint,
                                                                   ServiceRegistryProperties config) {
         var converters = new HttpMessageConverters(false, List.of(new MappingJackson2HttpMessageConverter(mapper)));
+        var contract = new SpringMvcContract();
+        var defaultPath = defaultDirectoryPath(contract, TeamUsageDirectoryFeignApi.class);
         return Feign.builder()
-                .contract(new SpringMvcContract())
+                .contract(contract)
                 .encoder(new SpringEncoder(() -> converters))
                 .decoder(new SpringDecoder(() -> converters))
                 .retryer(Retryer.NEVER_RETRY)
                 .options(new Request.Options(1500, TimeUnit.MILLISECONDS, 4000, TimeUnit.MILLISECONDS, false))
-                .requestInterceptor(template -> template.target(directoryUrl(endpoint.get(), config.getUserDirectoryPath())))
+                .requestInterceptor(template -> template.target(
+                        directoryUrl(endpoint.get(), config.getUserDirectoryPath(), defaultPath)))
                 .target(Target.EmptyTarget.create(TeamUsageDirectoryFeignApi.class));
     }
 
-    /** 默认使用 user 应用内合同路径。行内服务统一挂载路径不同时可覆盖。 */
-    private static String directoryUrl(URI endpoint, String configuredPath) {
-        if (!StringUtils.hasText(configuredPath)) {
-            return endpoint.toString().replaceAll("/+$", "") + UserApiConstant.USER_API + TeamUsageDirectoryFeignApi.INTERNAL_PATH;
-        }
+    /**
+     * 行内 user-api 在方法映射中声明内部前缀，目标地址只拼 user 文根。
+     * 本地 user-api 的方法只有末段，手工构建 Feign 时补上客户端注解声明的公共内部前缀。
+     */
+    static String defaultDirectoryPath(SpringMvcContract contract, Class<?> apiType) {
+        boolean methodHasInternalPath = contract.parseAndValidateMetadata(apiType).stream()
+                .anyMatch(method -> method.template().path().startsWith(TeamUsageDirectoryFeignApi.INTERNAL_PATH + "/"));
+        return methodHasInternalPath ? UserApiConstant.USER_API : UserApiConstant.USER_API + TeamUsageDirectoryFeignApi.INTERNAL_PATH;
+    }
+
+    /** 实例地址与合同基路径只拼一次。环境可覆盖服务在容器内的挂载路径。 */
+    private static String directoryUrl(URI endpoint, String configuredPath, String defaultPath) {
+        String base = endpoint.toString().replaceAll("/+$", "");
+        if (!StringUtils.hasText(configuredPath)) return base + defaultPath;
         try {
             var path = URI.create(configuredPath.strip());
             if (path.getRawAuthority() != null || path.isAbsolute() || path.getRawQuery() != null
                     || path.getRawFragment() != null || !path.toString().startsWith("/") || path.toString().startsWith("//")) {
                 throw new IllegalArgumentException("接口基路径无效");
             }
-            return endpoint.toString().replaceAll("/+$", "") + path.toString().replaceAll("/+$", "");
+            return base + path.toString().replaceAll("/+$", "");
         } catch (IllegalArgumentException ex) {
             throw new ConsulRegistryException("user 服务接口基路径无效");
         }
