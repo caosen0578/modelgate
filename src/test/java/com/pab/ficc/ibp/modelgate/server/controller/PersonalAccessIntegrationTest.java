@@ -4,6 +4,7 @@ import com.pab.ficc.ibp.modelgate.server.admin.PersonalSourcePolicy;
 import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
 import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScopeFilter;
 import com.pab.ficc.idp.cb.user.api.feign.TeamUsageDirectoryFeignApi;
+import com.pab.ficc.idp.cb.user.api.security.ModelGateAdminTicket;
 import com.pab.ficc.idp.cb.user.api.vo.platform.TeamUsageDirectoryVo;
 import java.util.Set;
 
@@ -57,11 +58,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,8 +75,13 @@ import static org.mockito.Mockito.*;
 /** 真实 HTTP 网关、MyBatis 与隔离库；上游只绑定 127.0.0.1，不读取行内数据源。 */
 @SpringBootTest(classes = PersonalAccessIntegrationTest.Config.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.config.location=classpath:/personal-access/sandbox.properties")
+        properties = {
+                "spring.config.location=classpath:/personal-access/sandbox.properties",
+                "modelgate.admin-auth.ticket-key=" + PersonalAccessIntegrationTest.FIXTURE_TICKET_KEY
+        })
 class PersonalAccessIntegrationTest {
+    static final String FIXTURE_TICKET_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    private static final ModelGateAdminTicket TICKETS = new ModelGateAdminTicket(FIXTURE_TICKET_KEY);
     private static final String PERSONAL = "/modelgate/personal-access";
     private static final String CHAT = "/modelgate/v1/chat/completions";
     private static final String CODEBUDDY_UUID = "11112222-3333-4444-5555-666677778888";
@@ -91,17 +99,26 @@ class PersonalAccessIntegrationTest {
     @Autowired AccessRuleMapper accessRuleMapper;
 
     @Test
-    void rejectsReportRequestsWithoutOneGatewayIdentity() {
+    void rejectsReportRequestsWithoutAnAuthenticTicket() {
         var anonymous = reportClient(null);
-        for (String path : List.of("/modelgate/audit/query", "/modelgate/payload/query", "/modelgate/stats/usage")) {
+        String auditPath = "/modelgate/audit/query";
+        for (String path : List.of(auditPath, "/modelgate/payload/query", "/modelgate/stats/usage")) {
             anonymous.get().uri(path).header(HttpHeaders.AUTHORIZATION, TeamUsageDirectoryVo.AUDIT_MENU)
+                    .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identityHeader("fixture-admin"))
                     .exchange().expectStatus().isUnauthorized().expectBody()
-                    .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("未收到 Ibp-Dih-User")));
+                    .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("未收到模型网关管理票据")));
         }
-        anonymous.get().uri("/modelgate/audit/query")
-                .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, "fixture-admin", "fixture-user")
+        var expired = TICKETS.issue("fixture-admin", Instant.now().minusSeconds(61)).token();
+        var wrongKey = new ModelGateAdminTicket(Base64.getEncoder().encodeToString("x".repeat(32).getBytes(StandardCharsets.US_ASCII)));
+        var forged = wrongKey.issue("fixture-admin", Instant.now()).token();
+        for (String invalid : List.of(expired, forged)) {
+            anonymous.get().uri(auditPath).header(ModelGateAdminTicket.HEADER, invalid)
+                    .exchange().expectStatus().isUnauthorized().expectBody()
+                    .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("管理票据无效或已过期")));
+        }
+        anonymous.get().uri(auditPath).header(ModelGateAdminTicket.HEADER, expired, forged)
                 .exchange().expectStatus().isUnauthorized().expectBody()
-                .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("Ibp-Dih-User 为空或重复")));
+                .jsonPath("$.resultMessage").value(message -> assertTrue(message.toString().contains("管理票据为空或重复")));
     }
 
     @Test
@@ -121,14 +138,15 @@ class PersonalAccessIntegrationTest {
                 jdbc.update("INSERT INTO mg_request_payload (trace_id, app_id, model_id, request_body, request_headers) VALUES (?, ?, ?, ?, ?)",
                         appId, appId, model, "测试报文", "{\"Authorization\":\"fixture\"}");
             }
-            var scoped = reportClient("fixture-user");
+            var scoped = reportClient(first);
             for (String path : List.of("/modelgate/audit/personal/query", "/modelgate/payload/personal/query")) {
                 scoped.get().uri(path + "?modelId=" + model).exchange().expectStatus().isOk().expectBody()
                         .jsonPath("$.data.total").isEqualTo(1);
                 scoped.get().uri(path + "?modelId=" + model + "&um=" + second).exchange().expectStatus().isOk().expectBody()
                         .jsonPath("$.data.total").isEqualTo(0);
             }
-            scoped.get().uri("/modelgate/stats/model-usage?modelId=" + model + "&dashboard=true").exchange()
+            scoped.get().uri("/modelgate/stats/model-usage?modelId=" + model + "&dashboard=true")
+                    .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identityHeader("fixture-admin")).exchange()
                     .expectStatus().isOk().expectBody().jsonPath("$.data.totals.totalTokens").isEqualTo(9);
             var own = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, firstApp);
             scoped.get().uri("/modelgate/payload/personal/detail?id=" + own + "&um=" + first)
@@ -991,11 +1009,18 @@ class PersonalAccessIntegrationTest {
         return reportClient("fixture-admin");
     }
 
-    private WebTestClient reportClient(String identity) {
+    private WebTestClient reportClient(String um) {
         var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
                 .responseTimeout(Duration.ofSeconds(8));
-        if (identity != null) client.defaultHeader(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identity);
+        if (um != null) {
+            client.filter((request, next) -> next.exchange(org.springframework.web.reactive.function.client.ClientRequest.from(request)
+                    .header(ModelGateAdminTicket.HEADER, TICKETS.issue(um, Instant.now()).token()).build()));
+        }
         return client.build();
+    }
+
+    private static String identityHeader(String um) {
+        return Base64.getEncoder().encodeToString(("{\"um\":\"" + um + "\"}").getBytes(StandardCharsets.UTF_8));
     }
 
     private JsonNode issue(String um) throws Exception {
@@ -1079,9 +1104,9 @@ class PersonalAccessIntegrationTest {
 
         @Bean TeamUsageDirectoryFeignApi directory() {
             var client = mock(TeamUsageDirectoryFeignApi.class);
-            when(client.gatewayDirectory(eq("fixture-admin"), anyString())).thenAnswer(call ->
+            when(client.gatewayDirectory(eq(identityHeader("fixture-admin")), anyString())).thenAnswer(call ->
                     new TeamUsageDirectoryVo("fixture-admin", "ALL", Set.of(call.getArgument(1), TeamUsageDirectoryVo.ALL_DATA), List.of()));
-            when(client.gatewayDirectory(eq("fixture-user"), anyString())).thenAnswer(call ->
+            when(client.gatewayDirectory(eq(identityHeader("visibility_a")), anyString())).thenAnswer(call ->
                     new TeamUsageDirectoryVo("VISIBILITY_A", "SELF", Set.of(call.<String>getArgument(1)), List.of(
                             new TeamUsageDirectoryVo.Person("VISIBILITY_A", "新姓名", null, null, null, null, null, null, null, 0))));
             when(client.personalNames(anyString(), anyList(), isNull())).thenAnswer(call -> {

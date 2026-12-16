@@ -9,14 +9,18 @@ import com.pab.ficc.ibp.modelgate.server.domain.entity.RequestPayloadEntity;
 import com.pab.ficc.ibp.modelgate.server.mapper.RequestPayloadMapper;
 import com.pab.ficc.ibp.modelgate.server.registry.ConsulRegistryException;
 import com.pab.ficc.idp.cb.user.api.feign.TeamUsageDirectoryFeignApi;
+import com.pab.ficc.idp.cb.user.api.security.ModelGateAdminTicket;
 import com.pab.ficc.idp.cb.user.api.vo.platform.TeamUsageDirectoryVo;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +38,10 @@ public class GatewayReportScope {
     private final TeamUsageDirectoryFeignApi directory;
     private final ObjectMapper json;
     private final RequestPayloadMapper payloads;
+
+    /** 仅用于直连管理接口验签，和用户服务的签发密钥一致。 */
+    @Value("${modelgate.admin-auth.ticket-key:}")
+    private String adminTicketKey;
 
     /** ums 为全量时留空，其他情况下只包含当前登录人和可见下属。 */
     public record View(boolean all, Set<String> ums, String umsJson) {
@@ -67,11 +75,11 @@ public class GatewayReportScope {
     }
 
     public View resolve(HttpHeaders headers, String menu) {
-        String identity = requiredIdentity(headers);
+        String um = requiredUm(headers);
         try {
-            var result = directory.gatewayDirectory(identity, menu);
+            var result = directory.gatewayDirectory(gatewayIdentity(um), menu);
             if (result == null || result.grants() == null || result.people() == null
-                    || result.people().size() > 100000 || result.mode() == null || result.actorUm() == null
+                    || result.people().size() > 100000 || result.mode() == null || !um.equalsIgnoreCase(result.actorUm())
                     || !Set.of("ALL", "SELF", "SUBTREE").contains(result.mode())) throw unavailable();
             if (!result.grants().contains(menu)) throw denied();
             boolean all = "ALL".equals(result.mode());
@@ -106,10 +114,11 @@ public class GatewayReportScope {
 
     /** 接入用户使用主档最新名称；目录暂不可用时保留接入档案的存量名称。 */
     public Map<String, String> personalNames(HttpHeaders headers, Collection<String> ums) {
-        var identity = headers.get(TeamUsageDirectoryFeignApi.IDENTITY_HEADER);
-        if (ums.isEmpty() || identity == null || identity.size() != 1 || identity.get(0).isBlank()) return Map.of();
+        if (ums.isEmpty()) return Map.of();
+        String identity = optionalGatewayIdentity(headers);
+        if (identity == null) return Map.of();
         try {
-            var result = directory.personalNames(identity.get(0), List.copyOf(ums), null);
+            var result = directory.personalNames(identity, List.copyOf(ums), null);
             return result == null ? Map.of() : result;
         } catch (FeignException ex) {
             log.warn("刷新接入用户姓名失败，用户服务状态={}", ex.status());
@@ -122,10 +131,10 @@ public class GatewayReportScope {
 
     /** 姓名搜索匹配全量主档，再在本地限定为已接入的 UM。 */
     public List<String> personalUmsByName(HttpHeaders headers, String keyword) {
-        var identity = headers.get(TeamUsageDirectoryFeignApi.IDENTITY_HEADER);
-        if (identity == null || identity.size() != 1 || identity.get(0).isBlank()) return List.of();
+        String identity = optionalGatewayIdentity(headers);
+        if (identity == null) return List.of();
         try {
-            return directory.personalNames(identity.get(0), List.of(), keyword).keySet().stream()
+            return directory.personalNames(identity, List.of(), keyword).keySet().stream()
                     .map(um -> um.toUpperCase(Locale.ROOT)).toList();
         } catch (FeignException ex) {
             if (ex.status() == 400) throw new BusinessException(ErrorCode.INVALID_PARAMETER, "匹配人员过多，请缩小姓名范围");
@@ -137,17 +146,43 @@ public class GatewayReportScope {
         }
     }
 
-    /** 在发起 Feign 前检查入口网关注入的身份头。报错只包含头名，避免记录身份内容。 */
-    private static String requiredIdentity(HttpHeaders headers) {
-        String header = TeamUsageDirectoryFeignApi.IDENTITY_HEADER;
-        var values = headers.get(header);
+    /** 直连管理请求必须先通过票据校验。权限查询只使用票据中的 UM。 */
+    private String requiredUm(HttpHeaders headers) {
+        var values = headers.get(ModelGateAdminTicket.HEADER);
         if (values == null || values.isEmpty()) {
-            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "缺少有效的网关登录身份（未收到 " + header + "）");
+            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "未收到模型网关管理票据");
         }
         if (values.size() != 1 || values.get(0).isBlank()) {
-            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "缺少有效的网关登录身份（" + header + " 为空或重复）");
+            throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "模型网关管理票据为空或重复");
         }
-        return values.get(0);
+        ModelGateAdminTicket verifier;
+        try {
+            verifier = new ModelGateAdminTicket(adminTicketKey);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.DATA_SCOPE_UNAVAILABLE, "模型网关管理票据验签密钥缺失或格式错误");
+        }
+        return verifier.verify(values.get(0), Instant.now()).orElseThrow(() ->
+                new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "模型网关管理票据无效或已过期"));
+    }
+
+    /** 根据验签后的 UM 为 Feign 生成用户服务现有的 Base64(JSON) 身份头。 */
+    private String gatewayIdentity(String verifiedUm) {
+        try {
+            return Base64.getEncoder().encodeToString(json.writeValueAsBytes(Map.of("um", verifiedUm)));
+        } catch (JsonProcessingException ex) {
+            throw unavailable();
+        }
+    }
+
+    /** 姓名补全可使用已认证身份，票据不可用时继续显示接入档案姓名。 */
+    private String optionalGatewayIdentity(HttpHeaders headers) {
+        if (!headers.containsKey(ModelGateAdminTicket.HEADER)) return null;
+        try {
+            return gatewayIdentity(requiredUm(headers));
+        } catch (BusinessException ex) {
+            log.warn("接入用户姓名补全跳过，原因={}", ex.getMessage());
+            return null;
+        }
     }
 
     public static BusinessException denied() {

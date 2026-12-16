@@ -300,9 +300,10 @@ modelgate:
   # 旧 whitelist 表早已随兼容表一并删除，来源白名单现由 mg_access_rule + AppAccessControlFilter 承担，
   # 缓存参数写死在 GatewayCacheManager（accessRuleCache，L1 60s）。
 
-  # 【已移除】modelgate.admin.*（Token 列表 / IP 白名单 / Basic Auth）
-  # AdminAuthFilter 已删除，管理面 /modelgate/** 改由内网逐接口鉴权体系承担，
-  # 本进程不再对管理接口做任何身份校验。详见 spec/modelgate/05-边界限制与禁止规则.md。
+  # 直连管理端的审计、报文及用量接口验签，用户权限仍由 user 服务按当前登录人计算。
+  admin-auth:
+    # 32 字节随机密钥的标准 Base64 值，必须与 user 的签发密钥一致，由部署环境注入。
+    ticket-key: ${MODELGATE_ADMIN_TICKET_KEY:}
 
   # 审计日志及月度 Token 计数。
   audit:
