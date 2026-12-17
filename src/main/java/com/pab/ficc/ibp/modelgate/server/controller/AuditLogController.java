@@ -12,7 +12,6 @@ import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.AuditQueryBO;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.AuditLogEntity;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.AppInfoEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.AuditLogVO;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.PersonalAccessViews;
 import com.pab.ficc.ibp.modelgate.server.mapper.AuditLogMapper;
@@ -68,7 +67,8 @@ public class AuditLogController {
                         .orderByDesc(AuditLogEntity::getId);
                 var page = auditLogMapper.selectPage(new Page<>(1, RecordCsv.BATCH_SIZE, false), filters);
                 var ids = page.getRecords().stream().map(AuditLogEntity::getAppId).toList();
-                var users = personal ? appScopeResolver.personalUsersByAppId(ids) : Map.<String, AppInfoEntity>of();
+                var users = personal ? appScopeResolver.personalUserOptionsByAppId(ids, visible)
+                        : Map.<String, PersonalAccessViews.UserOption>of();
                 var codes = personal ? Map.<String, String>of() : appScopeResolver.appCodeByAppId(ids);
                 return page.getRecords().stream().map(entry -> {
                     var row = AuditLogVO.of(entry);
@@ -76,8 +76,8 @@ public class AuditLogController {
                         var user = users.get(entry.getAppId());
                         row.setAppId(null);
                         if (user != null) {
-                            row.setUm(user.getPersonUm());
-                            row.setPersonName(user.getAppName());
+                            row.setUm(user.um());
+                            row.setPersonName(user.name());
                         }
                     } else row.setAppCode(codes.get(entry.getAppId()));
                     return row;
@@ -125,15 +125,15 @@ public class AuditLogController {
                     IPage<AuditLogEntity> page = auditQueryService.personalFilters(query, um, visible)
                             .map(filters -> selectPage(query, filters))
                             .orElseGet(() -> new Page<>(query.getPageIndex(), query.getPageSize()));
-                    var users = appScopeResolver.personalUsersByAppId(
-                            page.getRecords().stream().map(AuditLogEntity::getAppId).toList());
+                    var users = appScopeResolver.personalUserOptionsByAppId(
+                            page.getRecords().stream().map(AuditLogEntity::getAppId).toList(), visible);
                     return PageVo.of(page, e -> {
                         AuditLogVO vo = AuditLogVO.of(e);
                         vo.setAppId(null);
                         var user = users.get(e.getAppId());
                         if (user != null) {
-                            vo.setUm(user.getPersonUm());
-                            vo.setPersonName(user.getAppName());
+                            vo.setUm(user.um());
+                            vo.setPersonName(user.name());
                         }
                         return vo;
                     });

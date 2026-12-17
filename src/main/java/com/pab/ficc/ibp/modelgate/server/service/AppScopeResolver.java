@@ -75,6 +75,19 @@ public class AppScopeResolver {
                 .stream().collect(Collectors.toMap(AppInfoEntity::getAppId, Function.identity()));
     }
 
+    /** 当前页已通过报表范围过滤，按接入标识批量补齐用于展示的姓名。 */
+    public Map<String, PersonalAccessViews.UserOption> personalUserOptionsByAppId(
+            List<String> appIds, GatewayReportScope.View visible) {
+        var users = personalUsersByAppId(appIds).values();
+        var names = visible.personalNames(users.stream().map(AppInfoEntity::getPersonUm).toList());
+        return users.stream().collect(Collectors.toMap(AppInfoEntity::getAppId, user -> userOption(user, names)));
+    }
+
+    /** 报文详情在完成归属校验后，通过相同口径展示用户姓名。 */
+    public PersonalAccessViews.UserOption personalUserOption(AppInfoEntity user, GatewayReportScope.View visible) {
+        return userOption(user, visible.personalNames(List.of(user.getPersonUm())));
+    }
+
     public List<PersonalAccessViews.UserOption> findPersonalUsers(String keyword, GatewayReportScope.View visible) {
         String fragment = keyword.strip().toUpperCase(Locale.ROOT);
         if (!fragment.matches("[A-Z0-9._-]{1,64}")) return List.of();
@@ -84,9 +97,16 @@ public class AppScopeResolver {
                 .apply("person_um LIKE {0} ESCAPE '!'", "%" + fragment.replace("_", "!_") + "%")
                 .orderByAsc(AppInfoEntity::getPersonUm);
         visible.restrictPersonalApps(query);
-        return appMapper.selectPage(new Page<>(1, 20, false), query).getRecords().stream()
-                .map(user -> new PersonalAccessViews.UserOption(user.getPersonUm(), user.getAppName()))
-                .toList();
+        var users = appMapper.selectPage(new Page<>(1, 20, false), query).getRecords();
+        var names = visible.personalNames(users.stream().map(AppInfoEntity::getPersonUm).toList());
+        return users.stream().map(user -> userOption(user, names)).toList();
+    }
+
+    /** UM 保留接入档案的格式，姓名优先使用同一 UM 对应的全量用户主档。 */
+    private static PersonalAccessViews.UserOption userOption(AppInfoEntity user, Map<String, String> names) {
+        String um = user.getPersonUm();
+        String name = um == null ? null : names.get(um.strip().toUpperCase(Locale.ROOT));
+        return new PersonalAccessViews.UserOption(um, name != null ? name : user.getAppName());
     }
 
     /**

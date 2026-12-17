@@ -139,18 +139,35 @@ class PersonalAccessIntegrationTest {
                         appId, appId, model, "测试报文", "{\"Authorization\":\"fixture\"}");
             }
             var scoped = reportClient(first);
-            for (String path : List.of("/modelgate/audit/personal/query", "/modelgate/payload/personal/query")) {
+            for (String section : List.of("/modelgate/audit/personal", "/modelgate/payload/personal")) {
+                String path = section + "/query";
                 scoped.get().uri(path + "?modelId=" + model).exchange().expectStatus().isOk().expectBody()
-                        .jsonPath("$.data.total").isEqualTo(1);
+                        .jsonPath("$.data.total").isEqualTo(1)
+                        .jsonPath("$.data.items[0].personName").isEqualTo("新姓名");
                 scoped.get().uri(path + "?modelId=" + model + "&um=" + second).exchange().expectStatus().isOk().expectBody()
                         .jsonPath("$.data.total").isEqualTo(0);
+                client().get().uri(path + "?modelId=" + model + "&um=" + first).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.items[0].personName").isEqualTo("新姓名");
+                for (WebTestClient view : List.of(scoped, client())) {
+                    view.get().uri(section + "/users?keyword=" + first).exchange().expectStatus().isOk().expectBody()
+                            .jsonPath("$.data[0].name").isEqualTo("新姓名");
+                }
+                scoped.get().uri(path + "?format=csv&modelId=" + model)
+                        .exchange().expectStatus().isOk().expectBody(String.class).value(csv -> {
+                            assertTrue(csv.contains(first));
+                            assertTrue(csv.contains("新姓名"));
+                            assertFalse(csv.contains("旧姓名"));
+                            assertFalse(csv.contains(second));
+                        });
             }
             scoped.get().uri("/modelgate/stats/model-usage?modelId=" + model + "&dashboard=true")
                     .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identityHeader("fixture-admin")).exchange()
                     .expectStatus().isOk().expectBody().jsonPath("$.data.totals.totalTokens").isEqualTo(9);
             var own = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, firstApp);
             scoped.get().uri("/modelgate/payload/personal/detail?id=" + own + "&um=" + first)
-                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.requestHeaders").doesNotExist();
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.requestHeaders").doesNotExist()
+                    .jsonPath("$.data.personName").isEqualTo("新姓名");
             scoped.get().uri("/modelgate/payload/personal/query?headerKeyword=fixture&traceId=" + firstApp)
                     .exchange().expectStatus().isForbidden();
             var foreign = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, secondApp);
@@ -158,11 +175,6 @@ class PersonalAccessIntegrationTest {
                     .expectBody().jsonPath("$.resultMessage").isEqualTo("记录不在当前账号可见范围");
             scoped.get().uri("/modelgate/payload/personal/detail?id=" + foreign + "&um=" + first)
                     .exchange().expectStatus().isForbidden();
-            scoped.get().uri("/modelgate/audit/personal/query?format=csv&modelId=" + model)
-                    .exchange().expectStatus().isOk().expectBody(String.class).value(csv -> {
-                        assertTrue(csv.contains(first));
-                        assertFalse(csv.contains(second));
-                    });
             reportClient(null).get().uri("/modelgate/stats/model-usage").exchange().expectStatus().isUnauthorized();
             client().get().uri(PERSONAL + "/detail?um=" + first).exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data.name").isEqualTo("新姓名");
@@ -1109,6 +1121,10 @@ class PersonalAccessIntegrationTest {
             when(client.gatewayDirectory(eq(identityHeader("visibility_a")), anyString())).thenAnswer(call ->
                     new TeamUsageDirectoryVo("VISIBILITY_A", "SELF", Set.of(call.<String>getArgument(1)), List.of(
                             new TeamUsageDirectoryVo.Person("VISIBILITY_A", "新姓名", null, null, null, null, null, null, null, 0))));
+            when(client.reportNames(eq(identityHeader("fixture-admin")), anyList(), anyString())).thenAnswer(call -> {
+                List<String> ums = call.getArgument(1);
+                return ums.contains("VISIBILITY_A") ? Map.of("visibility_a", "新姓名") : Map.of();
+            });
             when(client.personalNames(anyString(), anyList(), isNull())).thenAnswer(call -> {
                 List<String> ums = call.getArgument(1);
                 return ums.contains("VISIBILITY_A") ? Map.of("visibility_a", "新姓名") : Map.of();
