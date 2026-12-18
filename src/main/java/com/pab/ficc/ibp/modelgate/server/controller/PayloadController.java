@@ -15,6 +15,7 @@ import com.pab.ficc.ibp.modelgate.server.domain.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.PayloadQueryBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.ReplayPayloadRequestBO;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.RequestPayloadEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.AppInfoEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelCredentialEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelInstanceEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ServiceCredentialEntity;
@@ -122,16 +123,15 @@ public class PayloadController {
             return RecordCsv.response(personal ? "personal-payload.csv" : "payload.csv", RecordCsv.PAYLOAD_HEADER, before -> {
                 var page = doQuery(query, personal, scope, visible, before, true);
                 var ids = page.getRecords().stream().map(PayloadListVO::getAppId).toList();
-                var users = personal ? appScopeResolver.personalUserOptionsByAppId(ids, visible)
-                        : Map.<String, PersonalAccessViews.UserOption>of();
+                var users = personal ? appScopeResolver.personalUsersByAppId(ids) : Map.<String, AppInfoEntity>of();
                 var codes = personal ? Map.<String, String>of() : appScopeResolver.appCodeByAppId(ids);
                 for (var row : page.getRecords()) {
                     if (personal) {
                         var user = users.get(row.getAppId());
                         row.setAppId(null);
                         if (user != null) {
-                            row.setUm(user.um());
-                            row.setPersonName(user.name());
+                            row.setUm(user.getPersonUm());
+                            row.setPersonName(user.getAppName());
                         }
                     } else row.setAppCode(codes.get(row.getAppId()));
                 }
@@ -168,14 +168,14 @@ public class PayloadController {
         response.getHeaders().setCacheControl(CacheControl.noStore());
         return GatewayReportScope.read(visible -> {
                     var page = doQuery(query, true, appScopeResolver.resolvePersonal(um), visible, null, false);
-                    var users = appScopeResolver.personalUserOptionsByAppId(
-                            page.getRecords().stream().map(PayloadListVO::getAppId).toList(), visible);
+                    var users = appScopeResolver.personalUsersByAppId(
+                            page.getRecords().stream().map(PayloadListVO::getAppId).toList());
                     return PageVo.of(page, item -> {
                         var user = users.get(item.getAppId());
                         item.setAppId(null);
                         if (user != null) {
-                            item.setUm(user.um());
-                            item.setPersonName(user.name());
+                            item.setUm(user.getPersonUm());
+                            item.setPersonName(user.getAppName());
                         }
                         return item;
                     });
@@ -192,10 +192,9 @@ public class PayloadController {
                     var user = appScopeResolver.requirePersonalByUm(um);
                     var item = payloadMapper.selectScopedDetail(id, user.getAppId());
                     if (item == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "该用户的报文不存在或已清理");
-                    var owner = appScopeResolver.personalUserOption(user, visible);
                     item.setAppId(null);
-                    item.setUm(owner.um());
-                    item.setPersonName(owner.name());
+                    item.setUm(user.getPersonUm());
+                    item.setPersonName(user.getAppName());
                     if (!visible.all()) item.setRequestHeaders(null);
                     return item;
                 }).subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);

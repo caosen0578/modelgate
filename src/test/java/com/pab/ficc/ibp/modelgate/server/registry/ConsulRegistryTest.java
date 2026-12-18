@@ -183,14 +183,12 @@ class ConsulRegistryTest {
             assertThat(client.personalNames(IDENTITY, List.of("TEST"), null)).containsEntry("TEST", "测试用户");
             assertThatThrownBy(() -> client.personalNames(IDENTITY, List.of(), "reject"))
                     .isInstanceOf(FeignException.Forbidden.class);
-            assertThat(client.reportNames(IDENTITY, List.of("TEST"), "c90023000")).containsEntry("TEST", "测试用户");
         }
 
         var sent = new ArrayList<Call>();
         received.drainTo(sent);
         assertThat(sent).extracting(Call::uri).containsExactly(HEALTH + "?passing=true", path + "/directory",
-                path + "/gateway-directory?menu=c90024500", path + "/personal-names", path + "/personal-names?keyword=reject",
-                path + "/personal-names?reportMenu=c90023000");
+                path + "/gateway-directory?menu=c90024500", path + "/personal-names", path + "/personal-names?keyword=reject");
         assertThat(sent.get(0).token()).isEqualTo(ACL);
         assertThat(sent.get(0).appId()).isEqualTo(APP_ID);
         assertThat(sent.subList(1, sent.size())).allSatisfy(request -> {

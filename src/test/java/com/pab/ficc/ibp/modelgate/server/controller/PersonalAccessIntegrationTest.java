@@ -122,7 +122,7 @@ class PersonalAccessIntegrationTest {
     }
 
     @Test
-    void guardsOriginalReportRoutesAndResolvesLatestAccessNames() {
+    void reportsUseSavedAccessNameAndStillGuardPersonalScope() {
         var jdbc = new JdbcTemplate(dataSource);
         String first = "VISIBILITY_A";
         String second = "VISIBILITY_B";
@@ -138,27 +138,26 @@ class PersonalAccessIntegrationTest {
                 jdbc.update("INSERT INTO mg_request_payload (trace_id, app_id, model_id, request_body, request_headers) VALUES (?, ?, ?, ?, ?)",
                         appId, appId, model, "测试报文", "{\"Authorization\":\"fixture\"}");
             }
+            client().put().uri(PERSONAL + "/update").bodyValue(Map.of("um", first, "name", "CMS 核对姓名"))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.name").isEqualTo("新姓名")
+                    .jsonPath("$.data.accessName").isEqualTo("CMS 核对姓名");
             var scoped = reportClient(first);
-            for (String section : List.of("/modelgate/audit/personal", "/modelgate/payload/personal")) {
-                String path = section + "/query";
+            for (String path : List.of("/modelgate/audit/personal/query", "/modelgate/payload/personal/query")) {
                 scoped.get().uri(path + "?modelId=" + model).exchange().expectStatus().isOk().expectBody()
                         .jsonPath("$.data.total").isEqualTo(1)
-                        .jsonPath("$.data.items[0].personName").isEqualTo("新姓名");
-                scoped.get().uri(path + "?modelId=" + model + "&um=" + second).exchange().expectStatus().isOk().expectBody()
-                        .jsonPath("$.data.total").isEqualTo(0);
-                client().get().uri(path + "?modelId=" + model + "&um=" + first).exchange().expectStatus().isOk().expectBody()
-                        .jsonPath("$.data.items[0].personName").isEqualTo("新姓名");
-                for (WebTestClient view : List.of(scoped, client())) {
-                    view.get().uri(section + "/users?keyword=" + first).exchange().expectStatus().isOk().expectBody()
-                            .jsonPath("$.data[0].name").isEqualTo("新姓名");
-                }
+                        .jsonPath("$.data.items[0].personName").isEqualTo("CMS 核对姓名");
+                client().get().uri(path + "?modelId=" + model + "&um=" + first)
+                        .exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.items[0].personName").isEqualTo("CMS 核对姓名");
                 scoped.get().uri(path + "?format=csv&modelId=" + model)
                         .exchange().expectStatus().isOk().expectBody(String.class).value(csv -> {
                             assertTrue(csv.contains(first));
-                            assertTrue(csv.contains("新姓名"));
-                            assertFalse(csv.contains("旧姓名"));
+                            assertTrue(csv.contains("CMS 核对姓名"));
                             assertFalse(csv.contains(second));
                         });
+                scoped.get().uri(path + "?modelId=" + model + "&um=" + second).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.total").isEqualTo(0);
             }
             scoped.get().uri("/modelgate/stats/model-usage?modelId=" + model + "&dashboard=true")
                     .header(TeamUsageDirectoryFeignApi.IDENTITY_HEADER, identityHeader("fixture-admin")).exchange()
@@ -167,7 +166,11 @@ class PersonalAccessIntegrationTest {
             scoped.get().uri("/modelgate/payload/personal/detail?id=" + own + "&um=" + first)
                     .exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data.requestHeaders").doesNotExist()
-                    .jsonPath("$.data.personName").isEqualTo("新姓名");
+                    .jsonPath("$.data.personName").isEqualTo("CMS 核对姓名");
+            for (String path : List.of("/modelgate/audit/personal/users", "/modelgate/payload/personal/users")) {
+                scoped.get().uri(path + "?keyword=" + first).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data[0].name").isEqualTo("CMS 核对姓名");
+            }
             scoped.get().uri("/modelgate/payload/personal/query?headerKeyword=fixture&traceId=" + firstApp)
                     .exchange().expectStatus().isForbidden();
             var foreign = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE app_id = ?", Long.class, secondApp);
@@ -180,7 +183,8 @@ class PersonalAccessIntegrationTest {
                     .jsonPath("$.data.name").isEqualTo("新姓名");
             client().get().uri(builder -> builder.path(PERSONAL + "/page").queryParam("keyword", "新姓名").build())
                     .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.total").isEqualTo(1)
-                    .jsonPath("$.data.items[0].name").isEqualTo("新姓名");
+                    .jsonPath("$.data.items[0].name").isEqualTo("新姓名")
+                    .jsonPath("$.data.items[0].accessName").isEqualTo("CMS 核对姓名");
         } finally {
             jdbc.update("DELETE FROM mg_request_payload WHERE model_id = ?", model);
             jdbc.update("DELETE FROM mg_audit_log WHERE model_id = ?", model);
@@ -1121,10 +1125,6 @@ class PersonalAccessIntegrationTest {
             when(client.gatewayDirectory(eq(identityHeader("visibility_a")), anyString())).thenAnswer(call ->
                     new TeamUsageDirectoryVo("VISIBILITY_A", "SELF", Set.of(call.<String>getArgument(1)), List.of(
                             new TeamUsageDirectoryVo.Person("VISIBILITY_A", "新姓名", null, null, null, null, null, null, null, 0))));
-            when(client.reportNames(eq(identityHeader("fixture-admin")), anyList(), anyString())).thenAnswer(call -> {
-                List<String> ums = call.getArgument(1);
-                return ums.contains("VISIBILITY_A") ? Map.of("visibility_a", "新姓名") : Map.of();
-            });
             when(client.personalNames(anyString(), anyList(), isNull())).thenAnswer(call -> {
                 List<String> ums = call.getArgument(1);
                 return ums.contains("VISIBILITY_A") ? Map.of("visibility_a", "新姓名") : Map.of();

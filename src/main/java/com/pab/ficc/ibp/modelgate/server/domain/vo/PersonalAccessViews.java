@@ -16,7 +16,8 @@ public final class PersonalAccessViews {
 
     public record Meta(boolean enabled) {}
 
-    public record Profile(String um, String name, String remark, boolean enabled,
+    /** name 是管理页面显示名，accessName 是审计、报文共用的接入档案姓名，供编辑预填。 */
+    public record Profile(String um, String name, String accessName, String remark, boolean enabled,
                           LocalDateTime createTime, LocalDateTime updateTime, Long authCount, Long credCount) {
         public static Profile of(AppInfoEntity app) {
             return of(app, null, null);
@@ -27,12 +28,12 @@ public final class PersonalAccessViews {
         }
 
         public static Profile of(AppInfoEntity app, Long authCount, Long credCount, String name) {
-            return new Profile(app.getPersonUm(), name, app.getRemark(),
+            return new Profile(app.getPersonUm(), name, app.getAppName(), app.getRemark(),
                     Boolean.TRUE.equals(app.getEnabled()), app.getCreateTime(), app.getUpdateTime(), authCount, credCount);
         }
         /** 替换管理页面显示名，保留接入档案的其余信息。 */
         public Profile withName(String displayName) {
-            return new Profile(um, displayName, remark, enabled, createTime, updateTime, authCount, credCount);
+            return new Profile(um, displayName, accessName, remark, enabled, createTime, updateTime, authCount, credCount);
         }
     }
 

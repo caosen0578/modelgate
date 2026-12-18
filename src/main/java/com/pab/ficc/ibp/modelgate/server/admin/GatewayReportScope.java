@@ -22,8 +22,6 @@ import reactor.core.publisher.Mono;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,18 +43,10 @@ public class GatewayReportScope {
     @Value("${modelgate.admin-auth.ticket-key:}")
     private String adminTicketKey;
 
-    /** ums 为全量时留空。nameLookup 在本次鉴权范围内提供主档姓名。 */
-    public record View(boolean all, Set<String> ums, String umsJson, Function<List<String>, Map<String, String>> nameLookup) {
+    /** ums 为全量时留空，其他情况下只包含当前登录人和可见下属。 */
+    public record View(boolean all, Set<String> ums, String umsJson) {
         public boolean includes(String um) {
             return all || um != null && ums.contains(um.strip().toUpperCase(Locale.ROOT));
-        }
-
-        /** 按已查出的接入用户 UM 取姓名。全量导出按批次补查并在本次请求内复用。 */
-        public Map<String, String> personalNames(Collection<String> users) {
-            var keys = users.stream()
-                    .filter(um -> um != null && !um.isBlank() && includes(um))
-                    .map(um -> um.strip().toUpperCase(Locale.ROOT)).distinct().toList();
-            return keys.isEmpty() ? Map.of() : nameLookup.apply(keys);
         }
 
         /** 对原网关库的个人接入主体执行绑定查询，大范围使用单个 JSON 参数。 */
@@ -87,25 +77,18 @@ public class GatewayReportScope {
     public View resolve(HttpHeaders headers, String menu) {
         String um = requiredUm(headers);
         try {
-            String identity = gatewayIdentity(um);
-            var result = directory.gatewayDirectory(identity, menu);
+            var result = directory.gatewayDirectory(gatewayIdentity(um), menu);
             if (result == null || result.grants() == null || result.people() == null
                     || result.people().size() > 100000 || result.mode() == null || !um.equalsIgnoreCase(result.actorUm())
                     || !Set.of("ALL", "SELF", "SUBTREE").contains(result.mode())) throw unavailable();
             if (!result.grants().contains(menu)) throw denied();
             boolean all = "ALL".equals(result.mode());
             if (all != result.grants().contains(TeamUsageDirectoryVo.ALL_DATA)) throw unavailable();
-            var ums = new HashSet<String>();
-            var names = new HashMap<String, String>();
-            for (var person : result.people()) {
-                String key = person.um().strip().toUpperCase(Locale.ROOT);
-                ums.add(key);
-                if (person.name() != null && !person.name().isBlank()) names.putIfAbsent(key, person.name().strip());
-            }
+            var ums = result.people().stream().map(person -> person.um().strip().toUpperCase(Locale.ROOT))
+                    .collect(Collectors.toUnmodifiableSet());
             if (!all && (!ums.contains(result.actorUm().strip().toUpperCase(Locale.ROOT))
                     || ("SELF".equals(result.mode()) && ums.size() != 1))) throw unavailable();
-            return new View(all, Set.copyOf(ums), ums.size() > 2000 ? json.writeValueAsString(ums) : null,
-                    keys -> all ? loadReportNames(identity, menu, keys, names) : names);
+            return new View(all, ums, ums.size() > 2000 ? json.writeValueAsString(ums) : null);
         } catch (FeignException ex) {
             if (ex.status() == 401) throw new BusinessException(ErrorCode.ADMIN_AUTH_REQUIRED, "用户服务未确认登录身份");
             if (ex.status() == 403) throw denied();
@@ -118,24 +101,6 @@ public class GatewayReportScope {
             log.warn("模型网关收到无效的人员范围", ex);
             throw unavailable();
         }
-    }
-
-    /** 全量范围按当前页或导出批次查询主档。姓名补齐失败时由列表保留接入档案姓名。 */
-    private Map<String, String> loadReportNames(String identity, String menu, List<String> keys, Map<String, String> names) {
-        var missing = keys.stream().filter(key -> !names.containsKey(key)).toList();
-        if (missing.isEmpty()) return names;
-        try {
-            var result = directory.reportNames(identity, missing, menu);
-            for (String key : missing) {
-                String name = result == null ? null : result.get(key.toLowerCase(Locale.ROOT));
-                names.put(key, name == null || name.isBlank() ? null : name.strip());
-            }
-        } catch (FeignException ex) {
-            log.warn("模型网关补齐报表姓名失败，用户服务状态={}", ex.status());
-        } catch (ConsulRegistryException ex) {
-            log.warn("模型网关补齐报表姓名失败，原因={}", ex.getMessage());
-        }
-        return names;
     }
 
     /** 正文、回放和模型状态按报文实际归属校验，前端 UM 仅作为筛选条件。 */
