@@ -927,13 +927,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
           </div>
           <div class="form-group">
             <label>提供商 <span style="color:red">*</span></label>
-            <select id="m_provider" onchange="onProviderChange()">
-              <option value="openai">OpenAI</option>
-              <option value="azure_openai">Azure OpenAI</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="private">私有化部署</option>
-              <option value="custom">自定义</option>
-            </select>
+            <select id="m_provider" onchange="onProviderChange()"></select>
           </div>
           <div class="form-group">
             <label>模型类型</label>
@@ -956,13 +950,14 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
         <div class="form-grid form-grid-2">
           <div class="form-group" style="grid-column:1/-1">
             <label>上游地址 <span style="color:red">*</span></label>
-            <input type="text" id="m_upstreamUrl" placeholder="https://api.openai.com"/>
+            <input type="text" id="m_upstreamUrl" placeholder="https://api.openai.com" oninput="onUpstreamPathContextChange()"/>
             <span class="hint">只填协议+域名+端口，不含接口路径</span>
           </div>
           <div class="form-group" style="grid-column:1/-1">
             <label>上游接口路径</label>
-            <input type="text" id="m_upstreamPath" placeholder="/v1/chat/completions"/>
+            <input type="text" id="m_upstreamPath" placeholder="/v1/chat/completions" oninput="onUpstreamPathContextChange()"/>
             <span class="hint" id="m_upstreamPathHint"></span>
+            <button id="m_applyChatPreset" type="button" class="btn btn-neutral btn-sm" onclick="fillModelChatPreset()" hidden>填入连接示例</button>
           </div>
           <div class="form-group">
             <label>API 规范</label>
@@ -2831,10 +2826,31 @@ function renderModels(data){
 // 原 filterModels 在前端数组上过滤。服务端分页后前端只持有当前页，
 // 本地过滤会退化成「只能搜到当前页」，故改为服务端 keyword 查询（见 searchModels）。
 
+// 提供商标识实际推理服务。地址和路径为录入示例，API 规范由模型配置单独选择。
+const MODEL_PROVIDERS = new Map([
+  ['openai', {label:'OpenAI', tag:'tag-green', address:'https://api.openai.com'}],
+  ['azure_openai', {label:'Azure OpenAI', tag:'tag-blue', address:'https://{resource}.openai.azure.com'}],
+  ['anthropic', {label:'Anthropic', tag:'tag-purple', address:'https://api.anthropic.com'}],
+  ['siliconflow', {label:'硅基流动', tag:'tag-blue', address:'https://api.siliconflow.cn', chatPath:'/v1/chat/completions'}],
+  ['deepseek', {label:'DeepSeek 官方', tag:'tag-blue', address:'https://api.deepseek.com', chatPath:'/chat/completions'}],
+  ['dashscope', {label:'阿里云百炼', tag:'tag-blue', address:'https://dashscope.aliyuncs.com', chatPath:'/compatible-mode/v1/chat/completions'}],
+  ['volcengine_ark', {label:'火山方舟', tag:'tag-blue', address:'https://ark.cn-beijing.volces.com', chatPath:'/api/v3/chat/completions'}],
+  ['moonshot', {label:'月之暗面 Kimi', tag:'tag-blue', address:'https://api.moonshot.cn', chatPath:'/v1/chat/completions'}],
+  ['zhipu', {label:'智谱开放平台', tag:'tag-blue', address:'https://open.bigmodel.cn', chatPath:'/api/paas/v4/chat/completions'}],
+  ['private', {label:'私有化部署', tag:'tag-yellow'}],
+  ['custom', {label:'自定义', tag:'tag-gray'}]
+]);
 function providerTag(p){
-  const map = {openai:'tag-green',azure_openai:'tag-blue',anthropic:'tag-purple',private:'tag-yellow',custom:'tag-gray'};
-  const label = {openai:'OpenAI',azure_openai:'Azure',anthropic:'Anthropic',private:'私有',custom:'自定义'};
-  return `<span class="tag ${map[p]||'tag-gray'}">${escapeHtml(label[p]||p)}</span>`;
+  const provider = MODEL_PROVIDERS.get(p);
+  return `<span class="tag ${provider?.tag||'tag-gray'}">${escapeHtml(provider?.label||p)}</span>`;
+}
+
+function setModelProvider(value){
+  const options = Array.from(MODEL_PROVIDERS, ([code, provider])=>new Option(provider.label, code));
+  // 支持回显由管理 API 登记的其他提供商，避免编辑时丢失原值。
+  if(!MODEL_PROVIDERS.has(value)) options.push(new Option(value, value));
+  $('m_provider').replaceChildren(...options);
+  $('m_provider').value = value;
 }
 
 // 反查某模型被哪些接入应用授权。列表页只显示数量（随 /models/page 一次性带回，
@@ -2924,7 +2940,7 @@ async function viewModel(modelId){
     <table style="width:100%;border-collapse:collapse">
       ${viewRow('模型 ID（网关对外）', m.modelId, true)}
       ${viewRow('展示名称', m.modelName)}
-      ${viewRow('提供商', m.provider)}
+      ${viewRow('提供商', MODEL_PROVIDERS.get(m.provider)?.label || m.provider)}
       ${viewRow('模型类型', m.modelType)}
       ${viewRow('状态', m.enabled!==false?'启用':'禁用')}
       ${viewRow('描述', m.description)}
@@ -3044,7 +3060,7 @@ async function openModelModal(modelId=null){
     $('m_modelId').value = m.modelId||'';
     $('m_upstreamModelId').value = m.upstreamModelId||'';
     $('m_modelName').value = m.modelName||'';
-    $('m_provider').value = m.provider||'openai';
+    setModelProvider(m.provider||'openai');
     $('m_modelType').value = m.modelType||'chat';
     $('m_description').value = m.description||'';
     $('m_upstreamUrl').value = m.upstreamUrl||'';
@@ -3068,7 +3084,7 @@ async function openModelModal(modelId=null){
     ['m_modelId','m_upstreamModelId','m_modelName','m_description','m_upstreamUrl','m_upstreamPath','m_accessKey','m_secretKey','m_secretKeySk',
      'm_azureApiKey','m_azureResource','m_azureDeploy','m_azureVersion','m_defaultParams','m_forceParams','m_paramMapping'].forEach(id=>$( id).value='');
     $('m_timeoutMs').value = 30000;
-    $('m_provider').value = 'openai';
+    setModelProvider('openai');
     $('m_modelType').value = 'chat';
     $('m_apiSpec').value = 'openai';
     $('m_responseMode').value = 'PASSTHROUGH';
@@ -3080,6 +3096,7 @@ async function openModelModal(modelId=null){
   }
   goStep(1);
   onAuthTypeChange();
+  $('m_upstreamUrl').placeholder = MODEL_PROVIDERS.get($('m_provider').value)?.address || '';
   onApiSpecChange();
   onSseHeartbeatChange();
   openModal('modelModal');
@@ -3372,8 +3389,22 @@ function nextStep(){ if(currentStep<3) goStep(currentStep+1); }
 function prevStep(){ if(currentStep>1) goStep(currentStep-1); }
 
 function onProviderChange(){
-  const defaultUrls = {openai:'https://api.openai.com',azure_openai:'https://{resource}.openai.azure.com',anthropic:'https://api.anthropic.com',private:'',custom:''};
-  $('m_upstreamUrl').placeholder = defaultUrls[$('m_provider').value]||'';
+  $('m_upstreamUrl').placeholder = MODEL_PROVIDERS.get($('m_provider').value)?.address || '';
+  onUpstreamPathContextChange();
+}
+
+function modelChatPreset(){
+  const provider = MODEL_PROVIDERS.get($('m_provider').value);
+  return $('m_apiSpec').value==='openai' && $('m_modelType').value==='chat' && provider?.chatPath ? provider : null;
+}
+
+// 仅在新增时由用户主动填入空白地址与路径，避免覆盖业务地址或已保存的连接。
+function fillModelChatPreset(){
+  const provider = modelChatPreset();
+  if(!provider || editingModelId || $('m_upstreamUrl').value.trim() || $('m_upstreamPath').value.trim()) return;
+  $('m_upstreamUrl').value = provider.address;
+  $('m_upstreamPath').value = provider.chatPath;
+  onUpstreamPathContextChange();
 }
 function onAuthTypeChange(){
   const t = $('m_authType').value;
@@ -3416,6 +3447,8 @@ function onUpstreamPathContextChange(){
   const hint  = $('m_upstreamPathHint');
   if(!input || !hint) return;
 
+  const preset = modelChatPreset();
+  $('m_applyChatPreset').hidden = !preset || !!editingModelId || !!$('m_upstreamUrl').value.trim() || !!input.value.trim();
   if(modelAdapterCatalog.find(a=>a.adapterId===spec)?.pathEditable===false){
     // Azure 的上游地址本身就是含路径与 api-version 的完整部署 URL，
     // 再拼一段路径只会破坏它，后端适配器有意忽略本字段
@@ -3428,8 +3461,10 @@ function onUpstreamPathContextChange(){
   }
   input.disabled = false;
   const def = upstreamPathDefault(spec, $('m_modelType').value);
-  input.placeholder = def;
-  hint.textContent = `留空则使用默认 ${def}；上游若是自定义端点（如 /api/generate）请在此填写。`;
+  input.placeholder = preset?.chatPath || def;
+  hint.textContent = preset
+    ? `该提供商的 OpenAI 兼容对话路径示例为 ${preset.chatPath}，上游使用 API Key 鉴权。`
+    : `留空则使用默认 ${def}；上游若是自定义端点（如 /api/generate）请在此填写。`;
   hint.style.color = '#94a3b8';
 }
 
@@ -3799,7 +3834,7 @@ function editUsageAddress(){
   else{
     usageCtx.modelBase=$('ug_base').value;
     usageCtx.modelAddressLoading=false;
-    usageCtx.modelHint='本次使用手动填写的地址。';
+    usageCtx.modelHint='已修改示例地址。连通性测试使用网关配置的模型业务入口。';
     $('ug_addressHint').textContent=usageCtx.modelHint;
   }
   renderUsage();
@@ -4186,6 +4221,7 @@ function renderUsage(){
     $('ug_note').textContent = notes.join(' ');
     return;
   }
+  notes.push('模型连通性测试由管理后端发起，来源白名单按该后端的网络来源校验。');
   notes.push('model 字段必须与「模型管理」录入的 model_id 完全一致（区分大小写），网关按它查库定路由。');
   if(usageCtx.cred.credType==='ak_sk'){
     notes.push('AKSK 签名与时间戳绑定、服务端校验 ±5 分钟，Authorization 头无法写死，只能按示例在调用时现算。');
@@ -4206,8 +4242,8 @@ function renderUsage(){
 // 与「模型管理 → 🧪 测试」的区别（别混淆）：
 //   那个走 POST /models/chat/test，是**服务端**直连上游，
 //   跳过凭证鉴权/访问控制/模型授权/配额，只验证"上游本身配置对不对"。
-//   本测试是**浏览器按接入方身份**打真实的 /v1/** 全链路，
-//   凭证、授权、白名单、配额任一没配好都会在这里暴露 —— 这才是接入方视角的"通不通"。
+//   接入示例的模型测试经管理接口按选择的凭证调用真实的 /v1/** 业务入口。
+//   访问控制按发起测试的后端来源校验，通用服务仍按页面填写的地址调用。
 
 /** 取密钥明文用于签名/鉴权；用完即弃，不写入任何全局状态。 */
 async function fetchSecretForTest(){
@@ -4237,6 +4273,22 @@ async function signAksk(ak, sk, ts){
   return Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** 模型测试走与管理页同源的接口，业务凭证仅用于后端发起本次请求。 */
+async function testModelGatewayFromAdmin(path, modelId, stream, authorization){
+  const response = await fetch(apiUrl(path), {
+    method:'POST',
+    headers:{...hdrs(), 'X-Mg-Test-Authorization':authorization},
+    cache:'no-store',
+    redirect:'error',
+    body:JSON.stringify({modelId, stream})
+  });
+  const result = await response.json().catch(()=>null);
+  if(!response.ok || !isOk(result) || !result.data){
+    throw new Error(result ? errMsg(result) : '管理测试接口返回 HTTP ' + response.status);
+  }
+  return result.data;
+}
+
 /** 按状态码给出可操作的定位话术——只说"失败了"没有用。 */
 function diagnoseUsageTest(status, kind){
   if(kind === 'service'){
@@ -4256,7 +4308,7 @@ function diagnoseUsageTest(status, kind){
   if(status === 404) return '404：model 字段的值在「模型管理」里不存在（区分大小写），或该模型 api_spec 没有对应适配器。';
   if(status === 429) return '429：触发配额限制（QPS / 日调用量 / 月 Token 三者之一），见该授权的配额设置。';
   if(status === 502 || status === 503) return '502/503：网关到上游不通或上游熔断，与接入侧配置无关，请到「模型管理 → 🧪 测试」验证上游。';
-  if(status === 504) return '504：上游响应超时（网关 response-timeout 570s）。';
+  if(status === 504) return '504：模型调用链路等待超时，请按 traceId 检查入口及上游日志。';
   if(status >= 500) return '5xx：网关内部错误，请拿下方 traceId 到后端日志检索。';
   if(status >= 400) return '4xx：请求本身被拒，展开响应体看具体 message。';
   return '';
@@ -4264,15 +4316,22 @@ function diagnoseUsageTest(status, kind){
 
 
 async function runUsageTest(){
-  if(!usageCtx || !currentApp) return;
+  if(!usageCtx || !currentApp || usageCtx.testing) return;
   const context=usageCtx;
   const p = usageParts();
-  if(p.kind==='model' && context.modelAddressLoading) return;
-  if(p.kind === 'service'){
+  const modelTest = p.kind === 'model';
+  if(modelTest && context.modelAddressLoading) return;
+  if(!modelTest){
     if(!p.serviceId || p.serviceId === '<服务编码>'){ toast('请先选择要测试的服务','error'); return; }
   }else if(!p.modelId || p.modelId === '<模型ID>'){
     toast('请先选择要测试的模型','error'); return;
   }
+  const isCurrent = ()=>{
+    if(usageCtx!==context || !$('usageModal').classList.contains('open')) return false;
+    const current = usageParts();
+    return current.kind===p.kind && current.base===p.base && current.path===p.path &&
+      current.body===p.body && current.method===p.method;
+  };
 
   const btn = $('ug_testBtn');
   context.testing=true;
@@ -4280,61 +4339,66 @@ async function runUsageTest(){
   $('ug_testWrap').style.display = 'block';
   $('ug_testVerdict').innerHTML = '<span class="tag tag-gray">请求中…</span>';
   $('ug_testMeta').textContent = '-';
-  $('ug_testBody').innerHTML = '<span class="rph">// 正在按接入方身份发起真实调用…</span>';
+  $('ug_reqRaw').textContent = '';
+  $('ug_testBody').textContent = '正在按接入方身份发起测试请求…';
   $('ug_testDiag').textContent = '';
 
   const started = Date.now();
   try{
     const secret = await fetchSecretForTest();
-    let auth;
+    let authorization = 'Bearer ' + secret;
     if(context.cred.credType === 'ak_sk'){
-      const ak = context.cred.accessKey, ts = String(Date.now());
-      auth = `AKSK ${ak}:${ts}:${await signAksk(ak, secret, ts)}`;
+      const accessKey = context.cred.accessKey;
+      const timestamp = String(Date.now());
+      const signature = await signAksk(accessKey, secret, timestamp);
+      authorization = ['AKSK ', accessKey, ':', timestamp, ':', signature].join('');
+    }
+    if(!isCurrent()) return;
+
+    let status, cost, text, traceId, message;
+    if(modelTest){
+      const result = await testModelGatewayFromAdmin('/credentials/test-connection', p.modelId, p.stream, authorization);
+      if(!isCurrent()) return;
+      status = Number(result.status);
+      cost = result.elapsedMs;
+      text = result.body || '';
+      traceId = result.traceId || '-';
+      message = result.message || '';
+      $('ug_reqRaw').textContent = 'POST ' + (result.url || '（后端尚未发往业务入口）')
+        + '\nAuthorization: （已隐藏）';
     }else{
-      auth = 'Bearer ' + secret;
+      // 按服务接口的方法原样测试，GET 请求不能带请求体。
+      const init = {method:p.method, headers:{Authorization:authorization}};
+      if(p.hasBody && p.body){
+        init.headers['Content-Type'] = 'application/json';
+        init.body = p.body;
+      }
+      $('ug_reqRaw').textContent = p.method + ' ' + p.base + p.path
+        + '\nAuthorization: （已隐藏）'
+        + (init.body ? '\nContent-Type: application/json\n\n' + init.body : '\n\n(无请求体)');
+      const response = await fetch(p.base + p.path, init);
+      text = await response.text();
+      if(!isCurrent()) return;
+      status = response.status;
+      cost = Date.now() - started;
+      traceId = response.headers.get('X-Trace-Id') || '-';
+      message = '';
     }
 
-    // 服务接口的方法/请求体由接入方定义；GET 或无请求体时不能塞 body，
-    // 否则 fetch 直接抛 TypeError（GET/HEAD 不允许带 body）
-    if(usageCtx!==context || !$('usageModal').classList.contains('open')) return;
-    const init = {method: p.method || 'POST', headers:{'Authorization':auth}};
-    if(p.hasBody !== false && p.body){
-      init.headers['Content-Type'] = 'application/json';
-      init.body = p.body;
-    }
-    // 回显本次真正发出去的东西：method / URL / 请求体。
-    // "不勾选却返回流式"这类问题，只要看一眼这里有没有 "stream": true 就能定位到底是
-    // 前端发错了、还是上游/模型的 force_params 自己加的。
-    $('ug_reqRaw').textContent =
-      init.method + ' ' + p.base + p.path + '\n'
-      + Object.entries(init.headers).map(([k,v]) =>
-          k + ': ' + (k.toLowerCase()==='authorization' ? String(v).slice(0,12)+'…（已截断）' : v)).join('\n')
-      + (init.body ? '\n\n' + init.body : '\n\n(无请求体)');
-
-    const resp = await fetch(p.base + p.path, p.kind==='model' ? {...init,redirect:'error'} : init);
-    const cost = Date.now() - started;
-    const text = await resp.text();
-    if(usageCtx!==context || !$('usageModal').classList.contains('open')) return;
-
-    // 响应体里的 code 比 HTTP 状态更精确（网关 Filter 的错误结构为 {code,message,traceId}），
-    // 优先用它做诊断；解析不出来再回落到 HTTP 状态
+    // 业务 HTTP 状态和错误正文独立于管理接口的 Result。
     let bodyCode = null, bodyMsg = null;
     try{ const j = JSON.parse(text); bodyCode = j.code; bodyMsg = j.message; }catch(_){}
-
-    // 2xx 但没有响应体 ≠ 连通：上游地址格式非法（如漏写 //）时网关会返回 200 空响应，
-    // 直接判绿会给出假阳性——测试功能最不该做的就是把"没通"说成"通了"
-    const ok = resp.ok && !!(text && text.trim());
-    const emptyOk = resp.ok && !(text && text.trim());
+    const accepted = status >= 200 && status < 300;
+    const ok = accepted && !!text.trim();
+    const emptyOk = accepted && !text.trim();
     $('ug_testVerdict').innerHTML = ok
       ? '<span class="tag tag-green">✅ 连通</span>'
       : emptyOk
         ? '<span class="tag tag-orange">⚠ 可疑：上游无响应体</span>'
-        : `<span class="tag tag-red">❌ 失败 ${resp.status}</span>`;
-    // traceId 直接摆出来：后端日志与 mg_audit_log 都能用它精确定位这一次调用
-    const traceId = resp.headers.get('X-Trace-Id') || '-';
-    $('ug_testMeta').textContent = `${resp.status} · ${cost}ms${extractUsageLabel(text)} · traceId=${traceId}`;
-    // 连通时把模型回答抽出来置顶——接入方点"测试"最想确认的就是"模型真的答了"，
-    // 而不是自己去 JSON 里翻 choices[0].message.content。原始报文完整保留在下方，**不截断**。
+        : '<span class="tag tag-red">❌ 失败' + (status ? ' ' + status : '') + '</span>';
+    $('ug_testMeta').textContent = (status ? 'HTTP ' + status : '未取得业务响应') + ' · ' + cost + 'ms'
+      + extractUsageLabel(text) + ' · traceId=' + traceId;
+
     const answer = ok ? extractModelAnswer(text) : null;
     if(!text){
       $('ug_testBody').textContent = '(空响应体)';
@@ -4343,32 +4407,29 @@ async function runUsageTest(){
       try { raw = _jsonHL(JSON.stringify(JSON.parse(text), null, 2)); }
       catch(e) { raw = escapeHtml(text); }
       $('ug_testBody').innerHTML = (answer
-          ? '<span style="color:#86efac">// 模型回答（完整）</span>' + String.fromCharCode(10) + escapeHtml(answer) + String.fromCharCode(10) + String.fromCharCode(10)
-            + '<span class="rph">// ── 原始响应报文 ──</span>' + String.fromCharCode(10)
+          ? '<span style="color:#86efac">// 模型回答</span>\n' + escapeHtml(answer) + '\n\n'
+            + '<span class="rph">// ── 原始响应报文 ──</span>\n'
           : '') + raw;
     }
-    $('ug_testDiag').textContent = ok
-      ? (p.kind === 'service'
-          ? '全链路通过：凭证鉴权 → 访问控制 → 服务授权 → 配额 → 路由 → 上游，均已放行。'
-          : '全链路通过：凭证鉴权 → 访问控制 → 模型授权 → 配额 → 路由 → 上游，均已放行。')
+    const diagnosis = ok
+      ? '测试请求已通过凭证鉴权、访问控制、' + (modelTest ? '模型' : '服务') + '授权、配额和路由。'
       : emptyOk
-        ? 'HTTP ' + resp.status + ' 但响应体为空，模型并未真正返回内容。'
-          + '最常见原因是该模型的「上游地址」格式不合法（例如写成 http:127.0.0.1:8080，漏了 //），'
-          + '网关无法真正建连却仍返回 2xx。请到「模型管理」检查 upstreamUrl 是否为 http:// 或 https:// 开头。'
-        : (bodyMsg ? `上游/网关返回：${bodyMsg}。` : '') + diagnoseUsageTest(bodyCode || resp.status, p.kind);
+        ? '业务入口返回 HTTP ' + status + '，但没有响应正文。'
+        : (bodyMsg ? '上游/网关返回：' + bodyMsg + '。' : '') + diagnoseUsageTest(bodyCode || status, p.kind);
+    $('ug_testDiag').textContent = [message, diagnosis].filter(Boolean).join(' ');
   }catch(e){
-    if(usageCtx!==context || !$('usageModal').classList.contains('open')) return;
+    if(!isCurrent()) return;
     const cost = Date.now() - started;
-    $('ug_testVerdict').innerHTML = '<span class="tag tag-red">❌ 请求未发出</span>';
-    $('ug_testMeta').textContent = `${cost}ms`;
+    $('ug_testVerdict').innerHTML = '<span class="tag tag-red">❌ 测试失败</span>';
+    $('ug_testMeta').textContent = cost + 'ms';
     if(e && e.message === 'SUBTLE_UNAVAILABLE'){
       $('ug_testBody').textContent = '浏览器无法计算 HMAC 签名。';
-      $('ug_testDiag').textContent = 'crypto.subtle 仅在安全上下文（https 或 localhost）可用，当前页面是普通 http。'
-        + ' ak_sk 凭证请改用示例里的 curl / Python 脚本测试；api_key 凭证不受此限制。';
+      $('ug_testDiag').textContent = 'AK/SK 测试请在 HTTPS 或 localhost 打开管理页，也可使用接入示例脚本。';
     }else{
       $('ug_testBody').textContent = String(e && e.message || e);
-      $('ug_testDiag').textContent = '浏览器未取得响应。请核对网关地址、网络、跨域和 HTTPS 限制，模型测试请使用无需重定向的最终地址。'
-        + ' 地址应指向业务流量入口（/v1/** 所在的 host:port），不一定与管理页同址。';
+      $('ug_testDiag').textContent = modelTest
+        ? '未取得管理测试结果，请核对管理接口访问权限和网络。'
+        : '浏览器未取得响应。请核对服务网关地址、网络、跨域和 HTTPS 限制。';
     }
   }finally{
     context.testing=false;
@@ -7521,7 +7582,7 @@ async function refreshPersonalGatewayAddress(){
 function editPersonalGatewayAddress(){
   pa.addressEdited=true;
   pa.addressLoading=false;
-  $('paGatewayAddressHint').textContent='本次使用手动填写的地址。';
+  $('paGatewayAddressHint').textContent='已修改示例地址。连通性测试使用网关配置的模型业务入口。';
   renderPersonalExample();
 }
 
@@ -7553,36 +7614,36 @@ function personalConnectionRequest(){
     type==='audio' ? '/v1/audio/speech' : '/v1/chat/completions';
   const body=type==='embedding' ? {model,input:'你好'} : type==='image' ? {model,prompt:'一幅山水画'} :
     type==='audio' ? {model,input:'你好',voice:'alloy'} : {model,messages:[{role:'user',content:'你好'}],stream:false};
-  return {url:$('paGatewayBase').value.trim().replace(/\/+$/,'') + path, body:JSON.stringify(body,null,2)};
+  return {modelId:model,url:$('paGatewayBase').value.trim().replace(/\/+$/,'') + path, body:JSON.stringify(body,null,2)};
 }
 
 async function runPersonalConnectionTest(){
   const request=personalConnectionRequest();
   const person=pa.person;
-  const cred=pa.exampleKey;
+  const credential=pa.exampleKey;
   const version=pa.detailVersion;
+  const exampleVersion=pa.exampleVersion;
   if(!request || pa.testing || pa.addressLoading) return;
   pa.testing=true;
   $('paRunTest').disabled=true;
-  const started=Date.now();
-  const isCurrent=()=>pa.detailVersion===version && $('paDetailModal').classList.contains('open')
-    && !document.querySelector('[data-pa-panel="example"]').hidden && personalConnectionRequest()?.url===request.url
-    && personalConnectionRequest()?.body===request.body;
+  const isCurrent=()=>pa.detailVersion===version && pa.exampleVersion===exampleVersion
+    && $('paDetailModal').classList.contains('open') && !document.querySelector('[data-pa-panel="example"]').hidden
+    && personalConnectionRequest()?.url===request.url && personalConnectionRequest()?.body===request.body;
   try{
     let key=$('paTestKey').value.trim();
-    if(!key && canRevealPersonalExampleSecret() && !pa.addressEdited){
-      key=pa.exampleSecret || await personalAccessRequest('/credentials/secret' + personalAccessQuery({um:person.um,id:cred.id}));
+    if(!key && canRevealPersonalExampleSecret()){
+      key=pa.exampleSecret || await personalAccessRequest('/credentials/secret' + personalAccessQuery({um:person.um,id:credential.id}));
     }
     if(!isCurrent()) return;
     if(!key){ toast('请输入测试用个人 API Key','error'); return; }
-    const response=await fetch(request.url,{method:'POST',redirect:'error',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:request.body});
-    const body=await response.text();
+    const result=await testModelGatewayFromAdmin('/personal-access/credentials/test-connection', request.modelId, false, 'Bearer '+key);
     if(!isCurrent()) return;
-    const trace=response.headers.get('X-Trace-Id');
-    $('paTestMeta').textContent=(response.ok && body.trim()?'连通':'失败') + ' · HTTP ' + response.status +
-      ' · ' + (Date.now()-started) + 'ms' + (trace?' · traceId='+trace:'');
-    $('paTestBody').textContent=body;
+    const status=Number(result.status);
+    const body=result.body || '';
+    $('paTestMeta').textContent=(status>=200 && status<300 && body.trim() ? '连通' : '失败') +
+      (status ? ' · HTTP ' + status : ' · 未取得业务响应') + ' · ' + result.elapsedMs + 'ms' +
+      (result.traceId ? ' · traceId='+result.traceId : '') + (result.url ? '\n测试地址：' + result.url : '');
+    $('paTestBody').textContent=[result.message,body].filter(Boolean).join('\n\n');
     $('paTestResult').hidden=false;
   }catch(error){
     if(isCurrent()) toast(error.message || '测试请求失败','error');

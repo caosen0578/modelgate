@@ -151,6 +151,13 @@ public interface UrlConstant {
     /** 某服务最近被实际调用过的入站路径，供「接入示例」带出接口路径 */
     String RECENT_PATHS = "/recent-paths";
 
+    /** 接入应用以已持有的凭证测试模型业务入口。 */
+    String APP_MODEL_CONNECTION_TEST = MG_CREDENTIALS + "/test-connection";
+    /** 接入用户以已持有的凭证测试模型业务入口。 */
+    String PERSONAL_MODEL_CONNECTION_TEST = MG_PERSONAL_ACCESS + APP_MODEL_CONNECTION_TEST;
+    /** 本次测试的业务授权值，与管理端的 Authorization 分开处理。 */
+    String MODEL_TEST_AUTH_HEADER = "X-Mg-Test-Authorization";
+
     String PERSONAL_CREDENTIAL_LIST = MG_CREDENTIALS + LIST;
     String PERSONAL_CREDENTIAL_CREATE = MG_CREDENTIALS + CREATE;
     String PERSONAL_CREDENTIAL_SECRET = MG_CREDENTIALS + SECRET;
