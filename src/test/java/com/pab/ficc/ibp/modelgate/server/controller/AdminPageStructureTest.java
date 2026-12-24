@@ -76,7 +76,6 @@ public class AdminPageStructureTest {
             "模块 · 网关配置",
             "模块 · 服务管理（通用服务接入 /svc/**）",
             "模块 · 模型测试工具",
-            "模块 · Demo Data",
             "模块 · 接入用户",
             "模块 · 初始化");
 
@@ -87,6 +86,7 @@ public class AdminPageStructureTest {
      * 新增这类函数时把名字加进来——加进来才有人替你守着它别被复制到模块里。
      */
     private static final List<String> COMMON_FUNCTIONS = List.of(
+            "readAdminResult", "runAdminMutation",
             "apiUrl", "defaultGatewayBase", "applicationPath", "publicPath", "isOk", "errMsg",
             "applyPage", "renderPager", "fmt", "fmtTime", "toast", "setStatus",
             "escapeHtml", "escHtml", "jsArg", "statusTag", "copyText",

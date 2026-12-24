@@ -2186,7 +2186,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
 //    接入示例（请求报文） / 接入示例 · 连通性测试
 //    模型授权 / 服务授权（接入应用 × 通用服务） / 访问控制
 //    审计日志 & 统计摘要 / 报文记录 / 网关配置
-//    服务管理（通用服务接入 /svc/**） / 模型测试工具 / Demo Data / 接入用户 / 初始化
+//    服务管理（通用服务接入 /svc/**） / 模型测试工具 / 接入用户 / 初始化
 //
 //  为什么不拆成多个 html：见 spec/modelgate/05 §1（禁前端 SPA 路由）。
 //  另有实证理由——svcJoinUpstream 一个函数被服务管理页、服务测试工具、
@@ -2297,7 +2297,7 @@ async function loadModelGatewayBase(){
   try{
     const response=await fetch(apiUrl('/config/model-public-base-url'),
       {headers:hdrs(),cache:'no-store',signal:controller.signal});
-    const result=await response.json();
+    const result=await readAdminResult(response);
     if(response.ok && isOk(result) && result.data && typeof result.data==='object'){
       if(result.data.baseUrl) return {base:result.data.baseUrl,hint:'已使用网关配置的模型对外接入地址，可临时修改。'};
       return {base,hint:'尚未配置模型对外接入地址，当前使用默认地址。'};
@@ -2318,8 +2318,44 @@ const hdrs = () => ({'Content-Type':'application/json'});
 const RESULT_OK = '00000000';
 function isOk(j){ return j && (j.resultCode === RESULT_OK || j.code === 0); }
 function errMsg(j){
-  if(!j) return '无响应';
-  return j.resultMessage || j.message || `未知错误(resultCode=${j.resultCode ?? j.code ?? '空'})`;
+  if(!j) return '未取得接口响应，请检查网络后重试';
+  const reason = j.resultMessage || j.message || j.detail || j.error?.message;
+  const message = typeof reason==='string' && !/^(Internal Server Error|Bad Request|Bad Gateway|Forbidden|Not Found)$/i.test(reason)
+    ? reason : adminHttpMessage(j.httpStatus || Number(j.resultCode ?? j.code));
+  const id = [j.requestId, j.logTraceId, j.traceId].find(v=>typeof v==='string' && /^[A-Za-z0-9._:-]{1,100}$/.test(v));
+  return id && !message.includes(id) ? message + '（排查编号 ' + id + '）' : message;
+}
+
+function adminHttpMessage(status){
+  if(status===401 || status===403 || status===499) return '网关权限校验未通过，请核对当前账号权限';
+  if(status===400) return '请求参数有误，请检查后重试';
+  if(status===404) return '请求的资源不存在';
+  if(status===504) return '等待网关响应超时，请稍后重试';
+  if(status>=500) return '模型网关暂时无法完成请求，请稍后重试';
+  return '请求无法完成，请检查后重试';
+}
+
+async function readAdminResult(response){
+  if(response.status===204) return {resultCode:RESULT_OK};
+  const result = await response.json().catch(()=>null);
+  const requestId = response.headers.get('X-Request-Id') || response.headers.get('X-Trace-Id');
+  if(result && typeof result==='object' && (response.ok || !isOk(result))){
+    return {...result, httpStatus:response.status, requestId:result.requestId || requestId};
+  }
+  // 空响应或代理错误页用可读的状态提示，避免解析异常被误判成演示模式。
+  return {resultCode:String(response.ok ? 502 : response.status), httpStatus:response.status, requestId,
+    resultMessage:response.ok ? '模型网关返回了无法解析的响应' : adminHttpMessage(response.status)};
+}
+
+async function runAdminMutation(url, options){
+  try{
+    const result = await readAdminResult(await fetch(url,options));
+    if(isOk(result)) return true;
+    toast(errMsg(result),'error');
+  }catch(e){
+    toast('未确认操作成功，请检查网络后刷新列表','error');
+  }
+  return false;
 }
 // ============================================================
 // ===== 公共层 · 分页（服务端分页，对齐行内 PageVo 契约）
@@ -2432,7 +2468,7 @@ function debounce(fn, ms=300){
 async function fetchSelectableModels(){
   try{
     const r = await fetch(apiUrl('/models/page?pageIndex=1&pageSize=200'), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)) return [];
     return (j.data?.items || []).filter(m => m.enabled !== false);
   }catch(e){
@@ -2442,7 +2478,24 @@ async function fetchSelectableModels(){
 }
 
 function fmt(v){ return v == null ? '不限' : (v===0?'不限':v.toLocaleString()); }
-function fmtTime(t){ if(!t) return '-'; try{ return new Date(t).toLocaleString('zh-CN',{hour12:false}); }catch(e){return t;} }
+function fmtTime(value){
+  // 无时区的时间按业务日历显示，兼容行内时间数组与 epoch 值。
+  if(Array.isArray(value)){
+    if(value.length<3 || value.length>7 || !value.every(Number.isInteger)) return '—';
+    const [y,m,d,h=0,min=0,sec=0] = value;
+    const part=n=>String(n).padStart(2,'0');
+    const date=y+'-'+part(m)+'-'+part(d);
+    return value.length===3 ? date : date+' '+[h,min,sec].map(part).join(':');
+  }
+  if(value==null || value==='') return '—';
+  const text=String(value).trim();
+  if(/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.test(text)){
+    return text.replace('T',' ').split('.')[0];
+  }
+  const encoded=/^\d{10}$|^\d{13}$/.test(text) ? Number(text)*(text.length===10 ? 1000 : 1) : text;
+  const date=new Date(encoded);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('sv-SE',{timeZone:'Asia/Shanghai',hour12:false});
+}
 
 const recordRanges={
   audit:{start:'auditStart',end:'auditEnd',um:'auditUm',offset:0},
@@ -2502,7 +2555,7 @@ async function suggestPersonalRecordUsers(scene){
     const response=await fetch('/backend/api/user/user/master/um-options?'+params,{
       headers:{'Authorization':menuCode,'Sys-Source':'96008'}
     });
-    const result=await response.json();
+    const result=await readAdminResult(response);
     if(input.hidden || input.value.trim()!==keyword || !isOk(result)) return;
     for(const {um,name} of result.data || []){
       const option=new Option();
@@ -2760,8 +2813,7 @@ async function loadModels(){
   try{
     const qs = pageQuery('models', {keyword: $('modelSearch')?.value});
     const r = await fetch(apiUrl(`/models/page?${qs}`), {headers:hdrs()});
-    if(r.status===401 || r.status===403){ toast(`无权访问模型列表(HTTP ${r.status})，请检查内网鉴权配置`,'error'); return; }
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('加载模型列表失败: '+errMsg(j),'error'); return; }
     // allModels 只保存**当前页**——其它地方（测试弹窗下拉、授权计数回填）都从这里取，
     // 服务端分页后它不再是全量，相关处已改为按需查询或明确只作用于当前页。
@@ -2771,15 +2823,7 @@ async function loadModels(){
     renderPager('models', 'modelsPager', 'models');
     setStatus(true);
   }catch(e){
-    console.warn('[ModelGate] 模型列表加载异常', e);
-    // Demo 模式：使用本地假数据
-    allModels = DEMO_MODELS;
-    pageState.models = {pageIndex:1, pageSize:DEMO_MODELS.length||20, total:DEMO_MODELS.length, pages:1};
-    $('modelCount').textContent = allModels.length;
-    renderModels(allModels);
-    renderPager('models', 'modelsPager', 'models');
-    setStatus(true);
-    $('syncTime').textContent = '演示模式（未连接后端）';
+    toast('加载模型列表失败，请检查网络后重试','error');
   }
 }
 
@@ -2861,7 +2905,7 @@ async function viewModelAuthApps(modelId, modelName){
   openModal('modelAuthAppsModal');
   try{
     const r = await fetch(apiUrl(`/auth/apps?modelId=${encodeURIComponent(modelId)}`), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){
       $('authAppsTbody').innerHTML =
         `<tr class="empty-row"><td colspan="8" style="color:#ef4444">加载失败(HTTP ${r.status}): ${escapeHtml(errMsg(j))}</td></tr>`;
@@ -2919,7 +2963,7 @@ async function viewModel(modelId){
   let m = null;
   try{
     const r = await fetch(apiUrl(`/models/detail?modelId=${encodeURIComponent(modelId)}`), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     console.info('[ModelGate] 模型详情', r.status, j);
     if(!isOk(j)){
       $('modelViewBody').innerHTML = `<div style="color:#ef4444">加载失败(HTTP ${r.status}): ${escapeHtml(errMsg(j))}</div>`;
@@ -3031,7 +3075,7 @@ let modelAdapterCatalog = MODEL_ADAPTER_FALLBACK;
 async function loadProviderAdapters(){
   try {
     const r = await fetch(apiUrl('/models/provider-adapters'), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     modelAdapterCatalog = isOk(j) && Array.isArray(j.data) && j.data.length ? j.data : MODEL_ADAPTER_FALLBACK;
   } catch(e) { modelAdapterCatalog = MODEL_ADAPTER_FALLBACK; }
   $('m_apiSpec').innerHTML = modelAdapterCatalog.map(a=>`<option value="${escapeHtml(a.adapterId)}">${escapeHtml(a.displayName)}</option>`).join('');
@@ -3175,7 +3219,7 @@ async function submitModel(){
     // 上游 SK 可能是本次新输入的明文，禁止进入浏览器控制台。
     console.info('[ModelGate] 提交模型', method, url, modelConfigForLog(body));
     const r = await fetch(url, {method, headers:hdrs(), body:JSON.stringify(body)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     console.info('[ModelGate] 响应', r.status, j);
     if(isOk(j)){
       toast(editingModelId?'模型已更新':'模型已创建');
@@ -3208,7 +3252,7 @@ async function toggleModel(modelId, currentEnabled){
   try{
     const r = await fetch(apiUrl(`/models/toggle?modelId=${encodeURIComponent(modelId)}&enabled=${enabled}`),
                           {method:'PATCH', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){
       toast(`${currentEnabled?'禁用':'启用'}失败(HTTP ${r.status}): ${errMsg(j)}`, 'error');
       return;
@@ -3227,7 +3271,7 @@ async function deleteModel(modelId){
   if(!confirm(`确认删除模型 ${modelId}？`)) return;
   try{
     const r = await fetch(apiUrl(`/models/delete?modelId=${encodeURIComponent(modelId)}`), {method:'DELETE', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast(`删除失败(HTTP ${r.status}): ${errMsg(j)}`,'error'); return; }
     // 删掉最后一页的最后一条时会停在一个空页，回退一页
     if(allModels.length === 1 && pageState.models.pageIndex > 1) pageState.models.pageIndex--;
@@ -3245,7 +3289,7 @@ async function testModelConnById(modelId){
   try{
     const r = await fetch(apiUrl(`/models/test?modelId=${encodeURIComponent(modelId)}`),
                           {method:'POST', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('连通测试请求失败: '+errMsg(j),'error'); return; }
     const d = j.data||{};
     toast(d.success ? `连通成功，延迟 ${d.latencyMs}ms` : `连通失败: ${d.message}`, d.success?'success':'error');
@@ -3330,7 +3374,7 @@ async function testModelConn(){
     const opt = {method:'POST', headers:hdrs(), body:JSON.stringify(draft)};
     console.info('[ModelGate] 连通性测试', url, '草稿模式', modelConfigForLog(draft));
     const r = await fetch(url, opt);
-    const j = await r.json();
+    const j = await readAdminResult(r);
     // 上游正文可能含业务数据，只记录诊断元信息，不把完整回答长期留在浏览器控制台。
     console.info('[ModelGate] 连通性测试响应', r.status, {
       resultCode:j?.resultCode, success:j?.data?.success,
@@ -3475,7 +3519,7 @@ async function loadApps(){
   try{
     const qs = pageQuery('apps', {keyword: $('appSearch')?.value});
     const r = await fetch(apiUrl(`/apps/page?${qs}`), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('加载接入应用失败: '+errMsg(j),'error'); return; }
     allApps = applyPage('apps', j.data || {});   // 同 allModels：只是当前页
     $('appCount').textContent = pageState.apps.total;
@@ -3483,12 +3527,7 @@ async function loadApps(){
     renderPager('apps', 'appsPager', 'apps');
     setStatus(true);
   }catch(e){
-    console.warn('[ModelGate] 接入应用加载异常', e);
-    allApps = DEMO_APPS;
-    pageState.apps = {pageIndex:1, pageSize:DEMO_APPS.length||20, total:DEMO_APPS.length, pages:1};
-    $('appCount').textContent = allApps.length;
-    renderApps(allApps);
-    renderPager('apps', 'appsPager', 'apps');
+    toast('加载接入应用失败，请检查网络后重试','error');
   }
 }
 
@@ -3542,21 +3581,17 @@ async function submitApp(){
   if(!body.systemName||!body.appName||!body.sysCode||!body.appId||!body.appCode||!body.owner){ toast('系统名称、系统编码、应用名称、应用 appId、应用编码、负责人均不能为空','error'); return; }
   try{
     const r = await fetch(apiUrl('/apps/create'), {method:'POST', headers:hdrs(), body:JSON.stringify(body)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(isOk(j)){ toast('系统已创建'); closeModal('appModal'); loadApps(); }
     else toast('失败: '+errMsg(j),'error');
   }catch(e){
-    allApps.push({...body, enabled:true, authCount:0, credCount:0, createTime:new Date().toISOString()});
-    $('appCount').textContent = allApps.length;
-    renderApps(allApps);
-    toast('系统已创建（演示）');
-    closeModal('appModal');
+    toast('未确认应用已创建，请刷新接入应用列表核对','error');
   }
 }
 
 async function toggleApp(appId, currentEnabled){
   const enabled = !currentEnabled;
-  try{ await fetch(apiUrl(`/apps/toggle?appId=${appId}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/apps/toggle?appId=${appId}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()})) return;
   await loadApps();   // 理由同 toggleModel：分页后需重算当前页与 total
   toast(`系统已${currentEnabled?'禁用':'启用'}`);
   if(currentApp&&currentApp.appId===appId){
@@ -3569,9 +3604,9 @@ async function deleteAppById(appId){
   if(!confirm(`确认删除应用 ${appId}？将级联删除所有凭证、授权、访问规则！`)) return;
   try{
     const r = await fetch(apiUrl(`/apps/delete?appId=${appId}`), {method:'DELETE', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('失败: '+errMsg(j),'error'); return; }
-  }catch(e){}
+  }catch(e){ toast('未确认应用已删除，请刷新列表核对','error'); return; }
   if(allApps.length === 1 && pageState.apps.pageIndex > 1) pageState.apps.pageIndex--;
   await loadApps();
   toast('系统已删除');
@@ -3582,6 +3617,14 @@ async function deleteAppById(appId){
 // ============================================================
 function openDrawer(appId, tab='info'){
   currentApp = allApps.find(a=>a.appId===appId) || {appId};
+  currentCreds = [];
+  currentAuths = [];
+  currentAccessRules = [];
+  currentServiceAuths = [];
+  renderServiceAuths(currentServiceAuths);
+  renderCreds(currentCreds);
+  renderAuths(currentAuths);
+  renderAccess();
   $('drawerAppName').textContent = currentApp.appName || appId;
   $('drawerAppId').textContent = 'app_id: ' + appId;
   $('drawerAppStatus').innerHTML = currentApp.enabled!==false
@@ -3644,9 +3687,9 @@ async function saveAppInfo(){
   }
   try{
     const r = await fetch(apiUrl('/apps/update'), {method:'PUT', headers:hdrs(), body:JSON.stringify({...body, appId:currentApp.appId})});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('保存失败: '+errMsg(j),'error'); return; }
-  }catch(e){}
+  }catch(e){ toast('未确认应用已保存，请刷新列表核对','error'); return; }
   Object.assign(currentApp, body);
   renderApps(allApps);
   toast('系统信息已保存');
@@ -3667,14 +3710,17 @@ let currentCreds = [];
 
 async function loadCreds(){
   if(!currentApp) return;
+  const appId = currentApp.appId;
   try{
-    const r = await fetch(apiUrl(`/credentials/list?appId=${currentApp.appId}`), {headers:hdrs()});
-    const j = await r.json();
+    const r = await fetch(apiUrl(`/credentials/list?appId=${encodeURIComponent(appId)}`), {headers:hdrs()});
+    const j = await readAdminResult(r);
+    if(currentApp?.appId!==appId) return;
+    if(!isOk(j)){ toast('加载凭证列表失败: '+errMsg(j),'error'); return; }
     currentCreds = j.data||[];
     renderCreds(currentCreds);
   }catch(e){
-    currentCreds = DEMO_CREDS[currentApp.appId]||[];
-    renderCreds(currentCreds);
+    if(currentApp?.appId===appId) toast('加载凭证列表失败，请检查网络后重试','error');
+    return;
   }
 }
 
@@ -3711,7 +3757,7 @@ async function revealCredSecret(credId, credName){
   try{
     const url = apiUrl(`/credentials/secret?appId=${encodeURIComponent(appId)}&credId=${credId}`);
     const r = await fetch(url, {headers:hdrs(), cache:'no-store'});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('查看失败: '+errMsg(j),'error'); return; }
     const secret = j.data||'';
     if(!secret){ toast('后端未返回密钥','error'); return; }
@@ -3878,7 +3924,7 @@ async function onUsageServiceChange(){
   try{
     const r = await fetch(apiUrl('/payload/recent-paths?serviceId='
                                  + encodeURIComponent(serviceId)), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)) throw new Error(errMsg(j));
     const paths = j.data || [];
     // 服务可能已被切走（连点两个服务），回来的结果不能盖掉当前选择
@@ -3929,7 +3975,7 @@ async function fillUsageSecret(){
   try{
     const url = apiUrl(`/credentials/secret?appId=${encodeURIComponent(currentApp.appId)}&credId=${usageCtx.cred.id}`);
     const r = await fetch(url, {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('取密钥失败: '+errMsg(j),'error'); return; }
     if(!j.data){ toast('后端未返回密钥','error'); return; }
     usageCtx.secret = j.data;
@@ -4250,7 +4296,7 @@ async function fetchSecretForTest(){
   if(usageCtx.secret) return usageCtx.secret;          // 用户已点过「填入真实密钥」
   const url = apiUrl(`/credentials/secret?appId=${encodeURIComponent(currentApp.appId)}&credId=${usageCtx.cred.id}`);
   const r = await fetch(url, {headers:hdrs()});
-  const j = await r.json();
+  const j = await readAdminResult(r);
   if(!isOk(j) || !j.data) throw new Error(errMsg(j)||'后端未返回密钥');
   return j.data;
 }
@@ -4282,7 +4328,7 @@ async function testModelGatewayFromAdmin(path, modelId, stream, authorization){
     redirect:'error',
     body:JSON.stringify({modelId, stream})
   });
-  const result = await response.json().catch(()=>null);
+  const result = await readAdminResult(response).catch(()=>null);
   if(!response.ok || !isOk(result) || !result.data){
     throw new Error(result ? errMsg(result) : '管理测试接口返回 HTTP ' + response.status);
   }
@@ -4477,15 +4523,12 @@ async function submitCred(){
   if(!body.credName){ toast('凭证名称不能为空','error'); return; }
   try{
     const r = await fetch(apiUrl('/credentials/create'), {method:'POST', headers:hdrs(), body:JSON.stringify({...body, appId:currentApp.appId})});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('失败: '+errMsg(j),'error'); return; }
     showCredResult(j.data);
   }catch(e){
-    // Demo
-    const demoData = credType==='api_key'
-      ? {credType:'api_key', apiKey:`mg-${currentApp.appId}-sk_live_${Math.random().toString(36).slice(2,14)}`}
-      : {credType:'ak_sk', accessKey:`AK_${currentApp.appId}_${Math.random().toString(36).slice(2,8)}`, secretKey:`SK_${Math.random().toString(36).slice(2,24)}`};
-    showCredResult(demoData);
+    toast('未确认凭证创建成功，请刷新凭证列表核对','error');
+    return;
   }
   closeModal('credModal');
   loadCreds();
@@ -4511,14 +4554,14 @@ function showCredResult(data){
 
 async function toggleCred(id, currentEnabled){
   const enabled = !currentEnabled;
-  try{ await fetch(apiUrl(`/credentials/toggle?appId=${currentApp.appId}&id=${id}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/credentials/toggle?appId=${currentApp.appId}&id=${id}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()})) return;
   toast(`凭证已${currentEnabled?'禁用':'启用'}`);
   loadCreds();
 }
 
 async function deleteCred(id){
   if(!confirm('确认删除凭证？凭证立即失效！')) return;
-  try{ await fetch(apiUrl(`/credentials/delete?appId=${currentApp.appId}&id=${id}`), {method:'DELETE', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/credentials/delete?appId=${currentApp.appId}&id=${id}`), {method:'DELETE', headers:hdrs()})) return;
   toast('凭证已删除');
   loadCreds();
 }
@@ -4531,16 +4574,17 @@ let currentAuths = [];
 
 async function loadAuths(){
   if(!currentApp) return;
+  const appId = currentApp.appId;
   try{
-    const r = await fetch(apiUrl(`/auth/list?appId=${encodeURIComponent(currentApp.appId)}`), {headers:hdrs()});
-    const j = await r.json();
+    const r = await fetch(apiUrl(`/auth/list?appId=${encodeURIComponent(appId)}`), {headers:hdrs()});
+    const j = await readAdminResult(r);
+    if(currentApp?.appId!==appId) return;
     if(!isOk(j)){ toast('加载授权列表失败: '+errMsg(j),'error'); return; }
     currentAuths = j.data||[];
     renderAuths(currentAuths);
   }catch(e){
-    console.warn('[ModelGate] 授权列表加载异常', e);
-    currentAuths = DEMO_AUTHS[currentApp.appId]||[];
-    renderAuths(currentAuths);
+    if(currentApp?.appId===appId) toast('加载授权列表失败，请检查网络后重试','error');
+    return;
   }
 }
 
@@ -4670,7 +4714,7 @@ async function submitAuth(){
   try{
     console.info('[ModelGate] 提交授权', method, url, body);
     const r = await fetch(url, {method, headers:hdrs(), body:JSON.stringify(body)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast(`失败(HTTP ${r.status}): `+errMsg(j),'error'); return; }
   }catch(e){
     console.warn('[ModelGate] 提交授权异常', e);
@@ -4684,14 +4728,14 @@ async function submitAuth(){
 
 async function toggleAuth(modelId, currentEnabled){
   const enabled = !currentEnabled;
-  try{ await fetch(apiUrl(`/auth/toggle?appId=${encodeURIComponent(currentApp.appId)}&modelId=${encodeURIComponent(modelId)}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/auth/toggle?appId=${encodeURIComponent(currentApp.appId)}&modelId=${encodeURIComponent(modelId)}&enabled=${enabled}`), {method:'PATCH', headers:hdrs()})) return;
   toast(`授权已${currentEnabled?'禁用':'启用'}`);
   loadAuths();
 }
 
 async function revokeAuth(modelId){
   if(!confirm(`确认撤销 ${modelId} 的授权？`)) return;
-  try{ await fetch(apiUrl(`/auth/revoke?appId=${encodeURIComponent(currentApp.appId)}&modelId=${encodeURIComponent(modelId)}`), {method:'DELETE', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/auth/revoke?appId=${encodeURIComponent(currentApp.appId)}&modelId=${encodeURIComponent(modelId)}`), {method:'DELETE', headers:hdrs()})) return;
   toast('授权已撤销');
   loadAuths();
 }
@@ -4713,7 +4757,7 @@ let editingSvcAuthServiceId = null;
 async function fetchSelectableServices(){
   try{
     const r = await fetch(apiUrl('/services/list?pageIndex=1&pageSize=200'), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)) return [];
     return (j.data?.items || []).filter(x => x.enabled !== false);
   }catch(e){
@@ -4724,16 +4768,16 @@ async function fetchSelectableServices(){
 
 async function loadServiceAuths(){
   if(!currentApp) return;
+  const appId = currentApp.appId;
   try{
-    const r = await fetch(apiUrl(`/service-auth/list?appId=${encodeURIComponent(currentApp.appId)}`), {headers:hdrs()});
-    const j = await r.json();
+    const r = await fetch(apiUrl(`/service-auth/list?appId=${encodeURIComponent(appId)}`), {headers:hdrs()});
+    const j = await readAdminResult(r);
+    if(currentApp?.appId!==appId) return;
     if(!isOk(j)){ toast('加载服务授权失败: '+errMsg(j),'error'); return; }
     currentServiceAuths = j.data||[];
     renderServiceAuths(currentServiceAuths);
   }catch(e){
-    console.warn('[ModelGate] 服务授权列表加载异常', e);
-    currentServiceAuths = [];
-    renderServiceAuths(currentServiceAuths);
+    if(currentApp?.appId===appId) toast('加载服务授权失败，请检查网络后重试','error');
   }
 }
 
@@ -4838,7 +4882,7 @@ async function submitServiceAuth(){
 
   try{
     const r = await fetch(url, {method, headers:hdrs(), body:JSON.stringify(body)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast(`失败(HTTP ${r.status}): `+errMsg(j),'error'); return; }
   }catch(e){
     console.warn('[ModelGate] 提交服务授权异常', e);
@@ -4855,7 +4899,7 @@ async function toggleServiceAuth(serviceId, currentEnabled){
   try{
     const r = await fetch(apiUrl(`/service-auth/toggle?appId=${encodeURIComponent(currentApp.appId)}&serviceId=${encodeURIComponent(serviceId)}&enabled=${enabled}`),
                           {method:'PATCH', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('操作失败: '+errMsg(j),'error'); return; }
   }catch(e){ toast('操作异常','error'); return; }
   toast(`授权已${currentEnabled?'禁用':'启用'}`);
@@ -4867,7 +4911,7 @@ async function revokeServiceAuth(serviceId){
   try{
     const r = await fetch(apiUrl(`/service-auth/revoke?appId=${encodeURIComponent(currentApp.appId)}&serviceId=${encodeURIComponent(serviceId)}`),
                           {method:'DELETE', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('撤销失败: '+errMsg(j),'error'); return; }
   }catch(e){ toast('撤销异常','error'); return; }
   toast('授权已撤销');
@@ -4879,12 +4923,16 @@ async function revokeServiceAuth(serviceId){
 // ============================================================
 async function loadAccess(){
   if(!currentApp) return;
+  const appId = currentApp.appId;
   try{
-    const r = await fetch(apiUrl(`/access/list?appId=${currentApp.appId}`), {headers:hdrs()});
-    const j = await r.json();
+    const r = await fetch(apiUrl(`/access/list?appId=${encodeURIComponent(appId)}`), {headers:hdrs()});
+    const j = await readAdminResult(r);
+    if(currentApp?.appId!==appId) return;
+    if(!isOk(j)){ toast('加载访问规则失败: '+errMsg(j),'error'); return; }
     currentAccessRules = j.data||[];
   }catch(e){
-    currentAccessRules = DEMO_ACCESS[currentApp.appId]||[];
+    if(currentApp?.appId===appId) toast('加载访问规则失败，请检查网络后重试','error');
+    return;
   }
   renderAccess();
 }
@@ -4915,22 +4963,19 @@ async function addAccessRule(kind){
   const body = {ruleType, ruleValue:val};
   try{
     const r = await fetch(apiUrl('/access/add'), {method:'POST', headers:hdrs(), body:JSON.stringify({...body, appId:currentApp.appId})});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('失败: '+errMsg(j),'error'); return; }
     $(inputId).value='';
     loadAccess();
     toast('规则已添加');
   }catch(e){
-    currentAccessRules.push({id:Date.now(), ruleType, ruleValue:val});
-    $(inputId).value='';
-    renderAccess();
-    toast('规则已添加（演示）');
+    toast('未确认规则已添加，请刷新访问控制列表核对','error');
   }
 }
 
 async function deleteAccessRule(id){
   if(!currentApp) return;
-  try{ await fetch(apiUrl(`/access/delete?appId=${currentApp.appId}&id=${id}`), {method:'DELETE', headers:hdrs()}); }catch(e){}
+  if(!await runAdminMutation(apiUrl(`/access/delete?appId=${currentApp.appId}&id=${id}`), {method:'DELETE', headers:hdrs()})) return;
   currentAccessRules = currentAccessRules.filter(r=>r.id!==id);
   renderAccess();
   toast('规则已删除');
@@ -4952,7 +4997,7 @@ async function loadStats(filters, personal, version){
     const params = appendQueryFilters(new URLSearchParams(),filters);
     const path=personal?'/stats/personal/usage':'/stats/usage';
     const r=await fetch(apiUrl(path+'?'+params), {headers:hdrs()});
-    const j=await r.json();
+    const j=await readAdminResult(r);
     if(version!==auditRequestVersion || !isOk(j)) return;
     const d=j.data;
     $('statTotal').textContent=fmtNum(d.totalRequests);
@@ -4985,7 +5030,7 @@ async function exportRecordList(scene,button){
     url.searchParams.set('format','csv');
     const response=await fetch(url,{headers:hdrs()});
     if(!response.ok || !response.headers.get('content-type')?.startsWith('text/csv')){
-      const failure=await response.json();
+      const failure=await readAdminResult(response);
       throw new Error(errMsg(failure));
     }
     const blobUrl=URL.createObjectURL(await response.blob());
@@ -5039,7 +5084,7 @@ async function loadAudit(resetPage = true){
     const qs=pageQuery('audit',filters);
     const path=personal?'/audit/personal/query':'/audit/query';
     const r=await fetch(apiUrl(path+'?'+qs),{headers:hdrs()});
-    const j=await r.json();
+    const j=await readAdminResult(r);
     if(version!==auditRequestVersion) return;
     if(!isOk(j)){
       renderAudit([]);
@@ -5073,7 +5118,7 @@ async function fillAuditFilters(){
   try{
     const [models, appsResp] = await Promise.all([
       fetchSelectableModels(),
-      fetch(apiUrl('/apps/page?pageIndex=1&pageSize=200'), {headers:hdrs()}).then(r=>r.json()),
+      fetch(apiUrl('/apps/page?pageIndex=1&pageSize=200'), {headers:hdrs()}).then(readAdminResult),
     ]);
     const apps = isOk(appsResp) ? (appsResp.data?.items || []) : [];
     fillRecordModels('auditModel',models);
@@ -5158,7 +5203,7 @@ async function loadPayloadMeta(){
   const bar = $('payloadMetaBar');
   try{
     const r = await fetch(apiUrl('/payload/meta'), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ bar.textContent = '保留期信息获取失败：' + errMsg(j); return; }
     const m = j.data || {};
     const mb = m.maxCaptureBytes ? (m.maxCaptureBytes/1024/1024).toFixed(0) + 'MB' : '不限';
@@ -5293,7 +5338,7 @@ async function loadPayload(resetPage = true){
     });
     const path=personal?'/payload/personal/query':'/payload/query';
     const r = await fetch(apiUrl(path+'?'+qs), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(version!==payloadRequestVersion) return;
     if(!isOk(j)){
       // 关键字缺少收窄条件时后端会拒绝，错误文案本身就是操作指引，原样弹出来
@@ -5348,7 +5393,7 @@ async function fillPayloadFilters(){
   try{
     const [models, appsResp] = await Promise.all([
       fetchSelectableModels(),
-      fetch(apiUrl('/apps/page?pageIndex=1&pageSize=200'), {headers:hdrs()}).then(r=>r.json()),
+      fetch(apiUrl('/apps/page?pageIndex=1&pageSize=200'), {headers:hdrs()}).then(readAdminResult),
     ]);
     const apps = isOk(appsResp) ? (appsResp.data?.items || []) : [];
     fillRecordModels('pl_model',models);
@@ -5484,7 +5529,7 @@ async function openPayloadDetail(id, um=''){
     const params=new URLSearchParams({id});
     if(um) params.set('um',um);
     const r = await fetch(apiUrl((um?'/payload/personal/detail':'/payload/detail')+'?'+params), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ $('pd_meta').textContent = '加载失败: ' + errMsg(j); return; }
     _payloadDetail = j.data || {};
     $('pd_trace').textContent = _payloadDetail.traceId || '-';
@@ -5535,7 +5580,7 @@ async function openPayloadReplay(id){
   try{
     // 复用详情接口：回放要的请求体全文只有它返回（列表接口为了不拖 LONGTEXT 只给前 160 字预览）
     const r = await fetch(apiUrl(`/payload/detail?id=${encodeURIComponent(id)}`), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ $('rp_target').textContent = '加载失败: ' + errMsg(j); return; }
     const d = j.data || {};
     _replayCtx = {id, d, originalBody: d.requestBody || ''};
@@ -5617,7 +5662,7 @@ async function runReplay(){
   try{
     const r = await fetch(apiUrl(`/payload/replay?id=${encodeURIComponent(_replayCtx.id)}`),
                           {method:'POST', headers:hdrs(), body:JSON.stringify(payload)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){
       $('rp_verdict').innerHTML = '<span class="tag tag-red">❌ 回放失败</span>';
       $('rp_meta').textContent = 'HTTP ' + r.status;
@@ -6151,7 +6196,7 @@ function prettyJson(s){
 async function loadConfig(){
   try{
     const r = await fetch(apiUrl('/config/find-all'), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!r.ok || !isOk(j)) throw new Error(errMsg(j));
     renderConfig(j.data||[]);
     // 填充快捷项
@@ -6161,7 +6206,7 @@ async function loadConfig(){
     $('cfg_model_public_base').value=map[MODEL_PUBLIC_BASE_URL_KEY] || '';
     $('cfg_model_public_reset').hidden=!map[MODEL_PUBLIC_BASE_URL_KEY];
   }catch(e){
-    renderConfig(DEMO_CONFIG);
+    toast(e.message || '加载网关配置失败','error');
   }
 }
 
@@ -6179,7 +6224,7 @@ function resetModelPublicBaseUrl(){
 async function writeConfig(path,method,body,message){
   try{
     const response=await fetch(apiUrl(path),{method,headers:hdrs(),body:body===undefined ? undefined : JSON.stringify(body)});
-    const result=await response.json();
+    const result=await readAdminResult(response);
     if(!response.ok || !isOk(result)) throw new Error(errMsg(result));
     toast(message);
     await loadConfig();
@@ -6210,16 +6255,8 @@ function renderConfig(data){
 }
 
 async function saveGlobalConfig(){
-  const cfgs = [
-    {key:'circuit.breaker.enabled',val:$('cfg_circuit_enabled').value,desc:'熔断开关'},
-  ];
-  let ok=0;
-  for(const c of cfgs){
-    try{ await fetch(apiUrl('/config/save'), {method:'PUT', headers:hdrs(), body:JSON.stringify({key:c.key,value:c.val,description:c.desc})}); ok++; }
-    catch(e){ ok++; }
-  }
-  toast(`全局配置已保存`);
-  loadConfig();
+  const value=$('cfg_circuit_enabled').value;
+  await writeConfig('/config/save','PUT',{key:'circuit.breaker.enabled',value,description:'熔断开关'},'全局配置已保存');
 }
 
 async function saveConfigKv(key, desc){
@@ -6256,8 +6293,7 @@ async function loadServices(){
   try{
     const qs = pageQuery('services', {keyword: $('serviceSearch')?.value});
     const r = await fetch(apiUrl(`/services/list?${qs}`), {headers:hdrs()});
-    if(r.status===401 || r.status===403){ toast(`无权访问服务列表(HTTP ${r.status})，请检查内网鉴权配置`,'error'); return; }
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('加载服务列表失败: '+errMsg(j),'error'); return; }
     allServices = applyPage('services', j.data || {});
     $('serviceCount').textContent = pageState.services.total;
@@ -6358,7 +6394,7 @@ async function openServiceModal(serviceId){
   if(serviceId){
     try{
       const r = await fetch(apiUrl(`/services/detail?serviceId=${encodeURIComponent(serviceId)}`), {headers:hdrs()});
-      const j = await r.json();
+      const j = await readAdminResult(r);
       if(!isOk(j)){ toast('加载服务详情失败: '+errMsg(j),'error'); return; }
       const s = j.data || {};
       set('svcId', s.serviceId); set('svcName', s.serviceName); set('svcOwnerSystem', s.ownerSystem);
@@ -6421,7 +6457,7 @@ async function saveService(){
   try{
     const r = await fetch(url, {method: editingServiceId ? 'PUT' : 'POST',
                                 headers:hdrs(), body:JSON.stringify(body)});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('保存失败: '+errMsg(j),'error'); return; }
     toast(editingServiceId ? '服务已更新' : '服务已创建');
     closeModal('serviceModal');
@@ -6434,7 +6470,7 @@ async function toggleService(serviceId, toEnable){
   try{
     const r = await fetch(apiUrl(`/services/toggle?serviceId=${encodeURIComponent(serviceId)}&enabled=${toEnable}`),
                           {method:'PATCH', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('操作失败: '+errMsg(j),'error'); return; }
     toast(toEnable ? '已启用' : '已禁用');
     loadServices();
@@ -6446,7 +6482,7 @@ async function deleteService(serviceId){
   try{
     const r = await fetch(apiUrl(`/services/delete?serviceId=${encodeURIComponent(serviceId)}`),
                           {method:'DELETE', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ toast('删除失败: '+errMsg(j),'error'); return; }
     toast('服务已删除');
     loadServices();
@@ -6529,7 +6565,7 @@ async function runSvcTest(){
              + (probePath ? '&probePath=' + encodeURIComponent(probePath) : '')
              + (probeBody ? '&probeBody=' + encodeURIComponent(probeBody) : '');
     const r = await fetch(apiUrl('/services/test?' + qs), {method:'POST', headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){
       $('svcTestVerdict').innerHTML = '<span class="tag tag-red">❌ 探测请求失败</span>';
       $('svcTestMeta').textContent = 'HTTP ' + r.status;
@@ -6573,7 +6609,7 @@ async function viewServiceApps(serviceId){
   openModal('serviceAppsModal');
   try{
     const r = await fetch(apiUrl(`/service-auth/apps?serviceId=${encodeURIComponent(serviceId)}`), {headers:hdrs()});
-    const j = await r.json();
+    const j = await readAdminResult(r);
     if(!isOk(j)){ $('serviceAppsTbody').innerHTML = '<tr class="empty-row"><td colspan="7">加载失败</td></tr>'; return; }
     const rows = j.data || [];
     if(!rows.length){
@@ -6864,57 +6900,6 @@ function _jsonHL(json) {
 }
 
 // ============================================================
-// ===== 模块 · Demo Data
-// ============================================================
-const DEMO_MODELS = [
-  {modelId:'gpt-4o',modelName:'GPT-4o',provider:'openai',modelType:'chat',apiSpec:'openai',upstreamUrl:'https://api.openai.com',timeoutMs:30000,enabled:true},
-  {modelId:'claude-3-5-sonnet',modelName:'Claude 3.5 Sonnet',provider:'anthropic',modelType:'chat',apiSpec:'anthropic',upstreamUrl:'https://api.anthropic.com',timeoutMs:60000,enabled:true},
-  {modelId:'gpt-4o-mini',modelName:'GPT-4o Mini',provider:'openai',modelType:'chat',apiSpec:'openai',upstreamUrl:'https://api.openai.com',timeoutMs:30000,enabled:true},
-  {modelId:'qwen-private',modelName:'通义千问（私有化）',provider:'private',modelType:'chat',apiSpec:'openai',upstreamUrl:'http://qwen.internal:8080',timeoutMs:60000,enabled:false},
-];
-
-const DEMO_APPS = [
-  {appId:'crm-service', sysCode:'CRM',  appCode:'CRM001',  systemName:'客户关系管理系统', appName:'CRM 智能助手', owner:'张三', enabled:true,  authCount:2,credCount:2,createTime:'2026-01-15T10:00:00'},
-  {appId:'bi-platform', sysCode:'BI',   appCode:'BI001',   systemName:'BI 数据平台',      appName:'BI 模型应用',   owner:'李四', enabled:true,  authCount:1,credCount:1,createTime:'2026-02-01T09:00:00'},
-  {appId:'risk-engine', sysCode:'RISK', appCode:'RISK001', systemName:'风控系统',          appName:'风控引擎',      owner:'王五', enabled:true,  authCount:3,credCount:2,createTime:'2026-03-10T14:00:00'},
-];
-
-const DEMO_CREDS = {
-  'crm-service': [
-    {id:1,credName:'生产密钥',credType:'api_key',accessKey:'****...xyz4',enabled:true,expiresAt:null},
-    {id:2,credName:'测试密钥',credType:'ak_sk',  accessKey:'AK_crm_abc***',enabled:true,expiresAt:'2027-01-01T00:00:00'},
-  ],
-  'bi-platform': [{id:3,credName:'BI 密钥',credType:'api_key',accessKey:'****...bi89',enabled:true,expiresAt:null}],
-};
-
-const DEMO_AUTHS = {
-  'crm-service': [
-    {modelId:'gpt-4o',modelName:'GPT-4o',enabled:true,qpsLimit:10,dailyLimit:10000,monthlyTokens:5000000,expiresAt:null},
-    {modelId:'claude-3-5-sonnet',modelName:'Claude 3.5 Sonnet',enabled:true,qpsLimit:5,dailyLimit:0,monthlyTokens:0,expiresAt:'2026-12-31T23:59:59'},
-  ],
-};
-
-const DEMO_ACCESS = {
-  'crm-service': [
-    {id:1,ruleType:'cidr',ruleValue:'10.0.0.0/8'},
-    {id:2,ruleType:'ip',ruleValue:'192.168.1.100'},
-    {id:3,ruleType:'domain_wildcard',ruleValue:'*.internal.com'},
-  ],
-};
-
-const DEMO_AUDIT = [
-  {traceId:'abc123def456',appId:'crm-service',modelId:'gpt-4o',clientIp:'10.0.1.5',httpStatus:200,latencyMs:342,inputTokens:100,outputTokens:1104,createTime:'2026-04-23T10:01:00'},
-  {traceId:'def456ghi789',appId:'bi-platform',modelId:'gpt-4o',clientIp:'10.0.2.8',httpStatus:429,latencyMs:12,inputTokens:0,outputTokens:0,createTime:'2026-04-23T10:01:05'},
-  {traceId:'ghi789jkl012',appId:'risk-engine',modelId:'claude-3-5-sonnet',clientIp:'192.168.1.9',httpStatus:403,latencyMs:5,inputTokens:0,outputTokens:0,createTime:'2026-04-23T10:01:10'},
-];
-
-const DEMO_CONFIG = [
-  {configKey:'circuit.breaker.enabled',configValue:'true',description:'熔断开关',updateTime:'2026-04-23T10:00:00'},
-  {configKey:'rate.limit.default',configValue:'100',description:'全局默认 QPS',updateTime:'2026-04-23T10:00:00'},
-  {configKey:'aksk.window.seconds',configValue:'300',description:'AK/SK 防重放时间窗口',updateTime:'2026-04-23T10:00:00'},
-];
-
-// ============================================================
 // ===== 模块 · 接入用户
 // ============================================================
 const pa = {enabled:false, rows:[], person:null, grants:[], keys:[], editing:false, listVersion:0, modelVersion:0, detailVersion:0,
@@ -6927,7 +6912,7 @@ async function personalAccessRequest(path, method='GET', body){
   const response = await fetch(apiUrl('/personal-access' + path), {
     method, headers:hdrs(), cache:'no-store', body:body === undefined ? undefined : JSON.stringify(body)
   });
-  const result = await response.json();
+  const result = await readAdminResult(response);
   if(!response.ok || !isOk(result)) throw new Error(errMsg(result));
   return result.data;
 }
@@ -7041,7 +7026,7 @@ async function lookupPersonalCms(allowRemote){
     const response=await fetch('/api/user/cms-user' + path + '?um=' + encodeURIComponent(um),{
       method:allowRemote ? 'POST' : 'GET',headers:{...hdrs(),Authorization:'c90022500','Sys-Source':'96008'},cache:'no-store'
     });
-    const result=await response.json();
+    const result=await readAdminResult(response);
     if(version!==paCmsVersion || !$('paProfileModal').classList.contains('open')) return;
     if(!response.ok || !isOk(result)) throw new Error(errMsg(result));
     const person=result.data;

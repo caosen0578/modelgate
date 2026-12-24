@@ -1,5 +1,8 @@
 package com.pab.ficc.ibp.modelgate.server.config;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -10,7 +13,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.time.format.DateTimeFormatter;
 
 @Configuration
@@ -24,7 +29,24 @@ public class JacksonConfig {
         JavaTimeModule module = new JavaTimeModule();
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern(DATE_TIME_PATTERN);
         module.addSerializer(LocalDateTime.class, new LocalDateTimeSerializer(formatter));
-        module.addDeserializer(LocalDateTime.class, new LocalDateTimeDeserializer(formatter));
+        // 请求体同时接受行内空格格式和 ISO 格式，保留原有响应格式及数组兼容性。
+        module.addDeserializer(LocalDateTime.class, new LocalDateTimeDeserializer(DateTimeFormatter.ISO_LOCAL_DATE_TIME) {
+            @Override
+            public LocalDateTime deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+                if (parser.hasToken(JsonToken.VALUE_STRING)) {
+                    String value = parser.getText().trim();
+                    if (value.length() > 10 && value.charAt(10) == ' ') {
+                        try {
+                            return LocalDateTime.parse(value.substring(0, 10) + 'T' + value.substring(11));
+                        } catch (DateTimeParseException ex) {
+                            return (LocalDateTime) context.handleWeirdStringValue(
+                                    LocalDateTime.class, value, "时间格式应为 yyyy-MM-dd HH:mm:ss 或 ISO 日期时间");
+                        }
+                    }
+                }
+                return super.deserialize(parser, context);
+            }
+        });
 
         return new ObjectMapper()
                 .registerModule(module)

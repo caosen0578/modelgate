@@ -101,6 +101,7 @@ class EvaluationIntegrationTest {
                 .exchange().expectStatus().isOk().expectBody().jsonPath("$.data[0].usable").isEqualTo(false);
         String dataset = value(client().post().uri(BASE + "/create-dataset")
                 .bodyValue(Map.of("name", "固定样本", "payloadIds", ids)).exchange().expectStatus().isOk());
+        assertNotNull(store.one("SELECT create_time FROM mg_eval_dataset WHERE id=?", dataset).get("createTime"));
         var cases = store.rows("SELECT * FROM mg_eval_case WHERE dataset_id=? ORDER BY ordinal_no", dataset);
         assertEquals(2, cases.size());
         assertFalse(String.valueOf(cases.get(0).get("snapshotJson")).contains("secret-must-not-copy"));
@@ -115,10 +116,14 @@ class EvaluationIntegrationTest {
                 "cases", List.of(Map.of("caseId", cases.get(0).get("id"), "referenceText", "expected"))))
                 .exchange().expectStatus().isOk());
         assertEquals(2, store.count("SELECT version FROM mg_eval_dataset WHERE id=?", revision));
+        assertNotNull(store.one("SELECT create_time FROM mg_eval_dataset WHERE id=?", revision).get("createTime"));
 
         String task = value(client().post().uri(BASE + "/create-task").bodyValue(Map.of("name", "执行测试",
                 "datasetId", dataset, "modelId", model, "overrides", Map.of("temperature", 0.2), "concurrency", 1))
                 .exchange().expectStatus().isOk());
+        var taskTimes = store.one("SELECT create_time,update_time FROM mg_eval_task WHERE id=?", task);
+        assertNotNull(taskTimes.get("createTime"));
+        assertEquals(taskTimes.get("createTime"), taskTimes.get("updateTime"));
         var first = store.claim(task, "node-a", 45);
         assertNotNull(first);
         assertNull(store.claim(task, "node-b", 45), "任务并发由数据库在实例间约束");

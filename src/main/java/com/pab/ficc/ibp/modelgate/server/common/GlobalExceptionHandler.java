@@ -1,153 +1,129 @@
 package com.pab.ficc.ibp.modelgate.server.common;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pab.ficc.ibp.modelgate.server.crypto.CryptoService;
+import com.pab.ficc.ibp.modelgate.server.domain.Result;
+import com.pab.ficc.ibp.modelgate.server.filter.TraceWebFilter;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
 import org.springframework.core.annotation.Order;
-import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.bind.support.WebExchangeBindException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
-// 管理后台统一返回改用行内标准 Result（单类型 import 会 shadow 同包的旧 common.Result）
-import com.pab.ficc.ibp.modelgate.server.domain.Result;
-import com.pab.ficc.ibp.modelgate.server.filter.TraceWebFilter;
-
-/**
- * 全局异常处理器（WebFlux 版）
- * 统一将未捕获异常转换为行内标准 Result 响应格式（resultCode/resultMessage 结构）
- */
+/** 对应用异常保留可操作的业务原因。完整异常与响应使用同一 TraceID。 */
 @Slf4j
-@Order(-1)
+@Order(-2)
 @Component
+@RequiredArgsConstructor
 public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
-
     private final ObjectMapper objectMapper;
 
-    public GlobalExceptionHandler(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
-    }
-
     @Override
-    public Mono<Void> handle(ServerWebExchange exchange, Throwable ex) {
-        HttpStatus status = HttpStatus.INTERNAL_SERVER_ERROR;
-        Result<?> result;
+    public Mono<Void> handle(ServerWebExchange exchange, Throwable error) {
+        var response = exchange.getResponse();
+        if (response.isCommitted()) return Mono.error(error);
 
-        // Spring 6：ServerHttpRequest.getMethodValue() 已移除，getMethod() 返回非空 HttpMethod
+        String traceId = Objects.toString(exchange.getAttribute(TraceWebFilter.ATTR_TRACE_ID), "");
+        if (traceId.isEmpty()) traceId = TraceContext.generate();
+        Failure failure = describe(error);
         String method = exchange.getRequest().getMethod().name();
         String path = exchange.getRequest().getURI().getPath();
-
-        if (ex instanceof ResponseStatusException rse) {
-            // Spring 6：ResponseStatusException.getStatus() 已移除，改为 getStatusCode()，
-            // 返回的是 HttpStatusCode 接口而非 HttpStatus 枚举（可能是非标准码），故用 value() 转换
-            status = HttpStatus.valueOf(rse.getStatusCode().value());
-            // 请求体解码失败（字段类型不匹配、JSON 非法、参数校验不过）时，rse.getReason() 往往只有
-            // "Failed to read HTTP message" 这类笼统描述，真正原因在 cause 链最深处，必须一并打出来，
-            // 否则前端只看到一个 400、后端控制台一片空白，无从排查。
-            String reason = rse.getReason() != null ? rse.getReason() : ex.getMessage();
-            String rootCause = rootCauseMessage(ex);
-            // 参数绑定失败要点名是哪个字段：WebExchangeBindException 的 reason 恒为
-            // "Validation failure"，rootCause 也取不到有用信息，前端只能看到一句无从下手的
-            // "Validation failure"。实测 ?isStream=abc / ?pageSize=abc / ?startTime=乱写
-            // 三种情况返回的文案完全一样，排查时根本不知道该改哪个参数。
-            String fieldDetail = bindFieldDetail(ex);
-            if (fieldDetail != null) {
-                reason = reason + " —— " + fieldDetail;
-                rootCause = null;   // 字段级信息比 rootCause 的异常类名有用得多
-            }
-            log.warn("[ModelGate] 请求被拒绝: {} {} -> {} | reason={} | cause={}",
-                    method, path, status.value(), reason, rootCause);
-            result = Result.fail(String.valueOf(status.value()),
-                    rootCause != null ? reason + ": " + rootCause : reason);
-        } else if (ex instanceof BusinessException be) {
-            status = HttpStatus.valueOf(be.getErrorCode().getCode() < 600
-                    ? be.getErrorCode().getCode() : HttpStatus.BAD_REQUEST.value());
-            // 用 be.getMessage() 而非 be.getErrorCode().getMessage()：
-            // BusinessException(errorCode, detail) 把 detail 拼进了 Throwable 的 message，
-            // 而 ErrorCode 里只有 "Invalid request parameter" 这类**泛化**文案。
-            // 原先取后者，等于把所有调用点辛苦写的具体原因全部丢掉——
-            // 前端只能看到"Invalid request parameter"，用户完全不知道该改什么。
-            // 影响的不只是报文查询：ModelController 的 "modelId 不能为空" 等 3 处同样被吞掉过。
-            String detail = be.getMessage() != null ? be.getMessage() : be.getErrorCode().getMessage();
-            log.warn("[ModelGate] 业务异常: {} {} -> code={}, message={}",
-                    method, path, be.getErrorCode().getCode(), detail);
-            result = Result.fail(String.valueOf(be.getErrorCode().getCode()), detail);
-        } else if (ex instanceof com.pab.ficc.ibp.modelgate.server.crypto.CryptoService.CryptoException ce) {
-            // 解密失败属于「配置/数据问题」而非服务故障：最常见的就是当前 crypto.key
-            // 与该凭证加密时的密钥不是同一把。此前它混在未捕获异常里，前端只看到
-            // 500 "internal server error"，完全看不出是密钥不匹配还是密文损坏，
-            // 只能靠翻服务端堆栈才知道是 AEADBadTagException——那不该是排查的起点。
-            status = HttpStatus.BAD_REQUEST;
-            log.warn("[ModelGate] 凭证解密失败: {} {} | {}", method, path, ce.getMessage());
-            result = Result.fail(String.valueOf(ErrorCode.INVALID_PARAMETER.getCode()), ce.getMessage());
+        if (failure.status().is5xxServerError()) {
+            log.error("[ModelGate] 请求失败 traceId={} method={} path={} status={} code={}",
+                    traceId, method, path, failure.status().value(), failure.code(), error);
         } else {
-            log.error("[ModelGate] 未捕获异常: {} {} -> {}", method, path, ex.getMessage(), ex);
-            result = Result.fail(String.valueOf(ErrorCode.INTERNAL_ERROR.getCode()), ErrorCode.INTERNAL_ERROR.getMessage());
+            log.warn("[ModelGate] 请求被拒绝 traceId={} method={} path={} status={} code={} reason={}",
+                    traceId, method, path, failure.status().value(), failure.code(), failure.message());
         }
 
-        exchange.getResponse().setStatusCode(status);
-        exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
-
-        // traceId 响应头由 TraceWebFilter 统一写入；此处仅在缺失时兜底
-        // （异常若发生在 TraceWebFilter 之前，响应头还没来得及写）
-        if (!exchange.getResponse().getHeaders().containsKey(TraceContext.HEADER_TRACE_ID)) {
-            String traceId = exchange.getAttribute(TraceWebFilter.ATTR_TRACE_ID);
-            if (traceId == null) {
-                traceId = TraceContext.get();
-            }
-            if (traceId != null) {
-                exchange.getResponse().getHeaders().set(TraceContext.HEADER_TRACE_ID, traceId);
-            }
-        }
-
+        Result<?> result = Result.fail(failure.code(), failure.message());
+        result.setRequestId(traceId);
+        result.setLogTraceId(traceId);
+        response.setStatusCode(failure.status());
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        response.getHeaders().set(TraceContext.HEADER_TRACE_ID, traceId);
         byte[] bytes;
         try {
             bytes = objectMapper.writeValueAsBytes(result);
-        } catch (JsonProcessingException e) {
-            bytes = "{\"resultCode\":\"500\",\"resultMessage\":\"internal server error\"}".getBytes();
+        } catch (JsonProcessingException exception) {
+            log.error("[ModelGate] 生成错误响应失败 traceId={}", traceId, exception);
+            response.setStatusCode(HttpStatus.INTERNAL_SERVER_ERROR);
+            bytes = "{\"resultCode\":\"500\",\"resultMessage\":\"模型网关无法生成响应，请提供排查编号联系管理员\"}"
+                    .getBytes(StandardCharsets.UTF_8);
         }
-
-        DataBuffer buffer = exchange.getResponse().bufferFactory().wrap(bytes);
-        return exchange.getResponse().writeWith(Mono.just(buffer));
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
     }
 
-    /**
-     * 从参数绑定异常里提取"哪个字段、传了什么、期望什么"。
-     *
-     * <p>不是绑定异常时返回 null。只取前 3 个字段：一次请求同时错 3 个以上参数极少见，
-     * 全列出来只会把响应撑长。
-     */
-    private String bindFieldDetail(Throwable ex) {
-        if (!(ex instanceof org.springframework.web.bind.support.WebExchangeBindException be)) {
-            return null;
+    private static Failure describe(Throwable error) {
+        if (error instanceof WebExchangeBindException binding) {
+            String fields = binding.getFieldErrors().stream().limit(3).map(field ->
+                    field.isBindingFailure() ? "参数 " + field.getField() + " 格式不正确"
+                            : "参数 " + field.getField() + " " + Objects.toString(field.getDefaultMessage(), "未通过校验"))
+                    .collect(Collectors.joining("，"));
+            return failure(HttpStatus.BAD_REQUEST, StringUtils.hasText(fields) ? fields : "请求参数校验失败");
         }
-        java.util.List<String> parts = new java.util.ArrayList<>();
-        for (org.springframework.validation.FieldError fe : be.getFieldErrors()) {
-            if (parts.size() >= 3) {
-                break;
+        if (error instanceof ServerWebInputException input) {
+            String field = requestField(input);
+            return failure(HttpStatus.BAD_REQUEST, field == null ? "请求参数或请求体格式不正确" : "参数 " + field + " 格式不正确");
+        }
+        if (error instanceof ResponseStatusException status) {
+            String message = StringUtils.hasText(status.getReason()) ? status.getReason() : "模型网关无法处理本次请求";
+            return new Failure(status.getStatusCode(), String.valueOf(status.getStatusCode().value()), message);
+        }
+        if (error instanceof BusinessException business) {
+            int code = business.getErrorCode().getCode();
+            var http = HttpStatus.resolve(code);
+            return new Failure(http == null ? HttpStatus.BAD_REQUEST : http, String.valueOf(code), business.getMessage());
+        }
+        if (error instanceof CryptoService.CryptoException) {
+            return new Failure(HttpStatus.BAD_REQUEST, String.valueOf(ErrorCode.INVALID_PARAMETER.getCode()),
+                    "凭证无法解密，请核对服务密钥配置或重新保存凭证");
+        }
+        if (error instanceof DuplicateKeyException) {
+            return failure(HttpStatus.CONFLICT, "相同记录已存在，请刷新列表后重试");
+        }
+        if (error instanceof QueryTimeoutException) {
+            return failure(HttpStatus.SERVICE_UNAVAILABLE, "模型网关数据查询超时，请缩小查询范围后重试");
+        }
+        if (error instanceof DataAccessResourceFailureException) {
+            return failure(HttpStatus.SERVICE_UNAVAILABLE, "模型网关数据库暂不可用，请稍后重试");
+        }
+        return failure(HttpStatus.INTERNAL_SERVER_ERROR, "模型网关处理失败，请提供排查编号联系管理员");
+    }
+
+    /** 提取字段名称供交互使用，避免将请求原值或底层解析异常送进页面。 */
+    private static String requestField(ServerWebInputException input) {
+        for (Throwable cause = input.getCause(); cause != null && cause != cause.getCause(); cause = cause.getCause()) {
+            if (cause instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
+                String field = mapping.getPath().get(mapping.getPath().size() - 1).getFieldName();
+                return field != null && field.matches("[A-Za-z0-9_]{1,80}") ? field : null;
             }
-            Object rejected = fe.getRejectedValue();
-            parts.add(String.format("参数 %s 取值 '%s' 无法解析", fe.getField(), rejected));
         }
-        return parts.isEmpty() ? null : String.join("; ", parts);
+        var parameter = input.getMethodParameter();
+        return parameter == null ? null : parameter.getParameterName();
     }
 
-    /**
-     * 取异常链最深处的原因描述；无 cause 时返回 null。
-     */
-    private String rootCauseMessage(Throwable ex) {
-        Throwable cause = ex.getCause();
-        if (cause == null) {
-            return null;
-        }
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        return cause.getClass().getSimpleName() + ": " + cause.getMessage();
+    private static Failure failure(HttpStatus status, String message) {
+        return new Failure(status, String.valueOf(status.value()), message);
     }
+
+    private record Failure(HttpStatusCode status, String code, String message) {}
 }

@@ -109,6 +109,10 @@ public class PersonalAccessService {
             app.setOwner(app.getAppName());
             app.setRemark(request.remark());
             app.setEnabled(true);
+            // 新开通接口直接返回当前实体，显式保存业务时间也能兼容不同的 MyBatis 装配。
+            LocalDateTime now = LocalDateTime.now();
+            app.setCreateTime(now);
+            app.setUpdateTime(now);
             try {
                 appMapper.insert(app);
             } catch (DuplicateKeyException e) {

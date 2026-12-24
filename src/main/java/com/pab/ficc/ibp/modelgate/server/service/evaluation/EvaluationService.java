@@ -123,8 +123,7 @@ public class EvaluationService {
         }
         return store.atomic(() -> {
             String id = EvaluationStore.id();
-            store.update("INSERT INTO mg_eval_dataset(id,root_id,name,version,created_by) VALUES(?,?,?,1,?)",
-                    id, id, name, operators.currentOperatorUm());
+            insertDataset(id, id, name, 1);
             for (int i = 0; i < samples.size(); i++) {
                 var sample = samples.get(i);
                 store.update("INSERT INTO mg_eval_case(id,dataset_id,payload_id,ordinal_no,snapshot_json,reference_text) VALUES(?,?,?,?,?,?)",
@@ -132,6 +131,12 @@ public class EvaluationService {
             }
             return id;
         });
+    }
+
+    /** 导入、采样创建和发布新版均记录本次创建时间，独立于库列默认值。 */
+    private void insertDataset(String id, String root, String name, int version) {
+        store.update("INSERT INTO mg_eval_dataset(id,root_id,name,version,created_by,create_time) VALUES(?,?,?,?,?,?)",
+                id, root, name, version, operators.currentOperatorUm(), LocalDateTime.now());
     }
 
     public String revise(RevisionInput input) {
@@ -150,8 +155,7 @@ public class EvaluationService {
                 if (references.put(reference.caseId(), reference) != null) throw invalid("同一样本不能重复提交");
             }
             String id = EvaluationStore.id();
-            store.update("INSERT INTO mg_eval_dataset(id,root_id,name,version,created_by) VALUES(?,?,?,?,?)",
-                    id, root, prior.get("name"), version, operators.currentOperatorUm());
+            insertDataset(id, root, String.valueOf(prior.get("name")), version);
             for (var sample : samples) {
                 String caseId = String.valueOf(sample.get("id"));
                 var change = references.get(caseId);
@@ -209,8 +213,7 @@ public class EvaluationService {
         }
         return store.atomic(() -> {
             String id = EvaluationStore.id();
-            store.update("INSERT INTO mg_eval_dataset(id,root_id,name,version,created_by) VALUES(?,?,?,1,?)",
-                    id, id, datasetName, operators.currentOperatorUm());
+            insertDataset(id, id, datasetName, 1);
             for (int index = 0; index < snapshots.size(); index++) {
                 var item = input.cases().get(index);
                 store.update("INSERT INTO mg_eval_case(id,dataset_id,payload_id,ordinal_no,snapshot_json,reference_text,difficulty,title)"
@@ -273,13 +276,14 @@ public class EvaluationService {
         return store.atomic(() -> {
             store.one("SELECT id FROM mg_eval_dataset WHERE id=? FOR UPDATE", input.datasetId());
             String id = EvaluationStore.id();
-            store.update("INSERT INTO mg_eval_task(id,name,dataset_id,target_model_id,model_snapshot,overrides_json,concurrency,timeout_seconds,status,created_by,replay_timing)"
-                            + " VALUES(?,?,?,?,?,?,?,?,'QUEUED',?,?)",
+            LocalDateTime now = LocalDateTime.now();
+            store.update("INSERT INTO mg_eval_task(id,name,dataset_id,target_model_id,model_snapshot,overrides_json,concurrency,timeout_seconds,status,created_by,replay_timing,create_time,update_time)"
+                            + " VALUES(?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?)",
                     id, name, input.datasetId(), model.getModelId(), store.json(model), store.json(overrides),
-                    concurrency, timeout, operators.currentOperatorUm(), paced);
+                    concurrency, timeout, operators.currentOperatorUm(), paced, now, now);
             for (int i = 0; i < samples.size(); i++) store.update(
-                    "INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms) VALUES(?,?,?,1,'WAITING',?,?)",
-                    EvaluationStore.id(), id, samples.get(i).get("id"), requests.get(i), paced ? started.get(i) - first : null);
+                    "INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms,update_time) VALUES(?,?,?,1,'WAITING',?,?,?)",
+                    EvaluationStore.id(), id, samples.get(i).get("id"), requests.get(i), paced ? started.get(i) - first : null, now);
             return id;
         });
     }
@@ -374,13 +378,14 @@ public class EvaluationService {
             Set<String> selected = input.resultIds() == null ? Set.of() : new HashSet<>(input.resultIds());
             if (selected.isEmpty() || rows.stream().filter(row -> selected.contains(row.get("id"))).count() != selected.size())
                 throw invalid("请选择当前任务需要重跑的结果");
+            LocalDateTime now = LocalDateTime.now();
             for (var row : rows) if (selected.contains(row.get("id"))) {
-                store.update("INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms) VALUES(?,?,?,?,'WAITING',?,?)",
+                store.update("INSERT INTO mg_eval_result(id,task_id,case_id,attempt,status,request_json,replay_offset_ms,update_time) VALUES(?,?,?,?,'WAITING',?,?,?)",
                         EvaluationStore.id(), input.taskId(), row.get("caseId"), ((Number) row.get("attempt")).intValue() + 1,
-                        row.get("requestJson"), row.get("replayOffsetMs"));
+                        row.get("requestJson"), row.get("replayOffsetMs"), now);
             }
             store.update("UPDATE mg_eval_task SET status='QUEUED',update_time=?,replay_last_offset_ms=NULL,replay_last_at_ms=NULL WHERE id=?",
-                    LocalDateTime.now(), input.taskId());
+                    now, input.taskId());
             return null;
         });
     }

@@ -121,8 +121,10 @@ public class AppService {
         if (exists) {
             throw new BusinessException(ErrorCode.RESOURCE_ALREADY_EXISTS, "appId: " + app.getAppId());
         }
-        // create_time / update_time / is_del / creater / updater 由 AuditFieldMetaObjectHandler 自动填充，
-        // 此处不得手动 set（05 §10）——strictInsertFill 仅在字段为 null 时填充，手动 set 会架空自动填充
+        // 创建接口直接返回此实体，明确记录创建和修改时间；其余基础字段由装配处理。
+        LocalDateTime now = LocalDateTime.now();
+        app.setCreateTime(now);
+        app.setUpdateTime(now);
         app.setEnabled(true);
         appMapper.insert(app);
         log.info("[App] 新增接入系统: appId={}, systemName={}, appName={}, sysCode={}, owner={}",

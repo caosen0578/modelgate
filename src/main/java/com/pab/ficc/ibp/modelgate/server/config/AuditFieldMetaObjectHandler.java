@@ -44,7 +44,12 @@ public class AuditFieldMetaObjectHandler implements MetaObjectHandler {
 
     @Override
     public void updateFill(MetaObject metaObject) {
-        this.strictUpdateFill(metaObject, "updateTime", LocalDateTime.class, LocalDateTime.now());
+        // 查出旧实体后再次保存时，strictUpdateFill 会保留已填的旧值。更新操作用本次时间。
+        var tableInfo = findTableInfo(metaObject);
+        if (tableInfo != null && tableInfo.getFieldList().stream()
+                .anyMatch(field -> field.isWithUpdateFill() && "updateTime".equals(field.getProperty()))) {
+            setFieldValByName("updateTime", LocalDateTime.now(), metaObject);
+        }
         this.strictUpdateFill(metaObject, "updater", String.class, operatorProvider.currentOperator());
         this.strictUpdateFill(metaObject, "updaterUm", String.class, operatorProvider.currentOperatorUm());
     }
