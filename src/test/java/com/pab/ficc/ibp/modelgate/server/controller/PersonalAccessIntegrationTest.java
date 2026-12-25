@@ -1016,7 +1016,9 @@ class PersonalAccessIntegrationTest {
         jdbc.update("INSERT INTO mg_app (app_id, system_name, app_name, sys_code, app_code, owner) VALUES (?, ?, ?, ?, ?, ?)",
                 app, "MGQA", "CodeBuddy 测试", "MGQA", model, "test");
         try {
-            jdbc.update("INSERT INTO mg_app_model_auth (app_id, model_id, payload_log_enabled) VALUES (?, ?, 1)", app, model);
+            client().post().uri("/modelgate/auth/add")
+                    .bodyValue(Map.of("appId", app, "modelIds", List.of(model), "payloadLogEnabled", true))
+                    .exchange().expectStatus().isOk();
             String key = json(client().post().uri("/modelgate/credentials/create")
                     .bodyValue(Map.of("appId", app, "credName", "归属测试", "credType", "api_key"))
                     .exchange().expectStatus().isOk()).path("apiKey").asText();
@@ -1072,6 +1074,68 @@ class PersonalAccessIntegrationTest {
             jdbc.update("DELETE FROM mg_app_credential WHERE app_id=?", app);
             jdbc.update("DELETE FROM mg_app WHERE app_id=?", app);
             jdbc.update("DELETE FROM mg_model WHERE model_id=?", model);
+        }
+    }
+
+    @Test
+    void recordsCodeBuddySeparatorCasesOverRealHttp() throws Exception {
+        String app = "95731";
+        String model = "mgqa-codebuddy-separator";
+        String first = "10e1dfa9-a75d-43df-bea0-fa65119d1016";
+        String second = "20e1dfa9-a75d-43df-bea0-fa65119d1016";
+        var jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("INSERT INTO mg_model (model_id, model_name, provider, upstream_url) VALUES (?, ?, 'openai', ?)",
+                model, "CodeBuddy 分隔符验收", "http://127.0.0.1:" + upstream.port());
+        jdbc.update("INSERT INTO mg_app (app_id, system_name, app_name, sys_code, app_code, owner) VALUES (?, ?, ?, ?, ?, ?)",
+                app, "MGQA", "CodeBuddy 分隔符测试", "MGQA", model, "test");
+        try {
+            client().post().uri("/modelgate/auth/add")
+                    .bodyValue(Map.of("appId", app, "modelIds", List.of(model), "payloadLogEnabled", true))
+                    .exchange().expectStatus().isOk();
+            String key = json(client().post().uri("/modelgate/credentials/create")
+                    .bodyValue(Map.of("appId", app, "credName", "分隔符验收", "credType", "api_key"))
+                    .exchange().expectStatus().isOk()).path("apiKey").asText();
+            var cases = Map.of(
+                    "same", List.of(first.toUpperCase(java.util.Locale.ROOT) + ", " + first),
+                    "single", List.of(first),
+                    "mixed", List.of(first + "," + second),
+                    "trailing", List.of(first + ","),
+                    "leading", List.of("," + first),
+                    "two-lines", List.of(first, second));
+            for (var entry : cases.entrySet()) {
+                String traceId = "mgqa-split-" + entry.getKey();
+                client().post().uri(CHAT).headers(headers -> headers.setBearerAuth(key))
+                        .header("X-Trace-Id", traceId)
+                        .header("X-Codebuddy-User-Id", entry.getValue().toArray(String[]::new))
+                        .bodyValue(Map.of("model", model, "messages", List.of(Map.of("role", "user", "content", traceId))))
+                        .exchange().expectStatus().isOk().expectHeader().valueEquals("X-Trace-Id", traceId)
+                        .expectBody().jsonPath("$.usage.total_tokens").isEqualTo(20);
+            }
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                while (jdbc.queryForObject("SELECT COUNT(*) FROM mg_request_payload WHERE model_id=?", Integer.class, model) < cases.size()
+                        || jdbc.queryForObject("SELECT COUNT(*) FROM mg_audit_log WHERE model_id=?", Integer.class, model) < cases.size()) {
+                    audit.flush();
+                    payload.flush();
+                    Thread.sleep(50);
+                }
+            });
+            for (var entry : cases.entrySet()) {
+                String snapshot = jdbc.queryForObject("SELECT request_headers FROM mg_request_payload WHERE trace_id=?",
+                        String.class, "mgqa-split-" + entry.getKey());
+                var fields = mapper.readTree(snapshot).properties();
+                assertTrue(fields.stream().anyMatch(field -> field.getKey().equalsIgnoreCase("X-Codebuddy-User-Id")
+                        && String.join("\n", entry.getValue()).equals(field.getValue().asText())));
+                assertFalse(snapshot.contains(key));
+            }
+        } finally {
+            jdbc.update("DELETE FROM mg_app_model_auth WHERE app_id=? AND model_id=?", app, model);
+            jdbc.update("DELETE FROM mg_app_credential WHERE app_id=?", app);
+            if (System.getProperty("qa.attribution.gateway-db") == null) {
+                jdbc.update("DELETE FROM mg_request_payload WHERE model_id=?", model);
+                jdbc.update("DELETE FROM mg_audit_log WHERE model_id=?", model);
+                jdbc.update("DELETE FROM mg_app WHERE app_id=?", app);
+                jdbc.update("DELETE FROM mg_model WHERE model_id=?", model);
+            }
         }
     }
 
@@ -1148,7 +1212,11 @@ class PersonalAccessIntegrationTest {
         @Bean("tdsqlDataSource")
         DataSource testDataSource() throws Exception {
             JdbcDataSource ds = new JdbcDataSource();
-            ds.setURL("jdbc:h2:mem:personal-" + UUID.randomUUID()
+            // 仅验收测试可显式指定文件库，供行为服务读取本次真实请求生成的报文与审计。
+            String evidencePath = System.getProperty("qa.attribution.gateway-db");
+            String location = evidencePath == null ? "mem:personal-" + UUID.randomUUID()
+                    : "file:" + Path.of(evidencePath).toAbsolutePath().toString().replace('\\', '/');
+            ds.setURL("jdbc:h2:" + location
                     + ";MODE=MySQL;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1");
             // H2 验证真实 Mapper/CRUD，不声称兼容 TDSQL DDL。去掉 MySQL 字符集、表引擎和非标准外键。
             String schema = Files.readString(Path.of("sql/modelgate_schema.sql"))
@@ -1164,7 +1232,9 @@ class PersonalAccessIntegrationTest {
                     .replaceAll("(?m)^--.*\\R", "");
             var alter = java.util.regex.Pattern.compile("(?s)ALTER TABLE (\\w+)\\s+(.*?);").matcher(timingDdl);
             var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
-            jdbc.execute("CREATE ALIAS JSON_EXTRACT FOR 'com.pab.ficc.ibp.modelgate.server.controller.PersonalAccessIntegrationTest$JsonExtract.read'");
+            if (evidencePath == null) {
+                jdbc.execute("CREATE ALIAS JSON_EXTRACT FOR 'com.pab.ficc.ibp.modelgate.server.controller.PersonalAccessIntegrationTest$JsonExtract.read'");
+            }
             while (alter.find()) {
                 for (String column : alter.group(2).split(",\\s*(?=ADD COLUMN)"))
                     jdbc.execute("ALTER TABLE " + alter.group(1) + " " + column);
