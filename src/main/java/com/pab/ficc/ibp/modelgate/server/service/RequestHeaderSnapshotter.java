@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
+import com.pab.ficc.ibp.modelgate.server.common.PayloadHeaderMask;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -13,9 +14,8 @@ import java.util.Map;
 /**
  * 对需要留档的全部请求头做有界快照。
  *
- * <p><b>按运维排障要求保留原始信息</b>：不做白名单或敏感字段排除，Authorization、Cookie、
- * API Key、Token、JWT、签名等入站 Header 都会进入 {@code mg_request_payload.request_headers}。
- * 这些值可能具备直接调用权限，生产环境必须依赖管理面访问控制、数据库权限与报文保留期保护。
+ * <p>Authorization 可作为网关调用凭证，进入异步队列和 {@code mg_request_payload.request_headers}
+ * 前即替换为固定掩码。此处只复制报文快照，网关鉴权和转发使用各自的请求头。
  *
  * <p><b>热路径约束</b>：调用方只在报文记录已开启时调用本类；请求线程只单次遍历 Header 并复制
  * 有界字符串，不做 JSON 序列化。单值与总字符保险丝防止异常 Header 放大堆占用；JSON 序列化仍在
@@ -39,14 +39,14 @@ public class RequestHeaderSnapshotter {
                 TRUNCATED_MARKER.length(), HARD_MAX_VALUE_CHARS);
         this.maxTotalChars = clamp("request-headers-max-total-chars", maxTotalChars,
                 256, HARD_MAX_TOTAL_CHARS);
-        log.warn("[PayloadHeaders] 采集模式=全部请求头（包含凭证字段）, 单值上限={}字符, 单条总上限={}字符",
+        log.info("[PayloadHeaders] Authorization 已脱敏, 单值上限={}字符, 单条总上限={}字符",
                 this.maxValueChars, this.maxTotalChars);
     }
 
     /**
      * 复制全部入站字段；返回值不再引用原 HttpHeaders，可安全放入异步队列。
      *
-     * <p>同名多值用换行连接。模糊检索面向整段 JSON，因此用户信息位于值的中间也能命中。
+     * <p>Authorization 的所有值统一掩码。其他同名多值用换行连接，支持归属提取和排障检索。
      */
     public Map<String, String> capture(HttpHeaders headers) {
         if (headers == null || headers.isEmpty()) {
@@ -56,7 +56,7 @@ public class RequestHeaderSnapshotter {
         Map<String, String> captured = new LinkedHashMap<>();
         int remaining = maxTotalChars;
         boolean truncated = false;
-        // HttpHeaders 已由 WebFlux/Netty 完成名称合法性与协议层大小校验；这里只单次复制，不再筛选字段。
+        // HttpHeaders 已由 WebFlux/Netty 完成协议校验，这里单次遍历并生成独立快照。
         for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
             String headerName = entry.getKey();
             if (headerName == null) continue;
@@ -65,7 +65,16 @@ public class RequestHeaderSnapshotter {
                 truncated = true;
                 break;
             }
-            String value = joinBounded(entry.getValue(), available);
+            String value;
+            if (HttpHeaders.AUTHORIZATION.equalsIgnoreCase(headerName)) {
+                if (available < PayloadHeaderMask.MASK.length()) {
+                    truncated = true;
+                    break;
+                }
+                value = PayloadHeaderMask.MASK;
+            } else {
+                value = joinBounded(entry.getValue(), available);
+            }
             if (value == null) continue;
             if (value.endsWith(TRUNCATED_MARKER)) truncated = true;
             captured.put(headerName, value);

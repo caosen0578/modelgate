@@ -11,7 +11,7 @@ public class RequestHeaderSnapshotterTest {
     private static int fail;
 
     public static void main(String[] args) {
-        capturesAllHeadersIncludingCredentials();
+        masksAuthorizationOnlyInSnapshot();
         capturesInteriorUserIdAndEmptyValue();
         doesNotApplyHeaderCountOrNameFiltering();
         snapshotIsBoundedAndMarked();
@@ -20,25 +20,28 @@ public class RequestHeaderSnapshotterTest {
         if (fail > 0) System.exit(1);
     }
 
-    private static void capturesAllHeadersIncludingCredentials() {
+    private static void masksAuthorizationOnlyInSnapshot() {
         RequestHeaderSnapshotter snapshotter =
                 new RequestHeaderSnapshotter(8192, 16384);
         HttpHeaders headers = new HttpHeaders();
         headers.add("X-User-Id", "U10086");
-        headers.add(HttpHeaders.AUTHORIZATION, "Bearer must-be-recorded");
+        headers.add("aUtHoRiZaTiOn", "Bearer fixture");
+        headers.add(HttpHeaders.AUTHORIZATION, "Bearer second-fixture");
         headers.add(HttpHeaders.COOKIE, "SESSION=must-be-recorded");
         headers.add("X-Api-Key", "must-be-recorded");
         headers.add("X-User-Token", "must-be-recorded");
         headers.add("X-Me2AI-Signature", "must-be-recorded");
         Map<String, String> result = snapshotter.capture(headers);
-        check("Authorization/Cookie/API Key/Token/签名与普通 Header 全部留档",
+        check("Authorization 大小写和多值统一掩码，其他排障请求头仍可查询",
                 result.size() == 6
-                        && "Bearer must-be-recorded".equals(result.get(HttpHeaders.AUTHORIZATION))
+                        && "******".equals(result.get("aUtHoRiZaTiOn"))
                         && "SESSION=must-be-recorded".equals(result.get(HttpHeaders.COOKIE))
                         && "must-be-recorded".equals(result.get("X-Api-Key"))
                         && "must-be-recorded".equals(result.get("X-User-Token"))
                         && "must-be-recorded".equals(result.get("X-Me2AI-Signature"))
                         && "U10086".equals(result.get("X-User-Id")));
+        check("掩码只作用于快照，鉴权仍可读取原请求头",
+                "Bearer fixture".equals(headers.getFirst(HttpHeaders.AUTHORIZATION)));
     }
 
     private static void capturesInteriorUserIdAndEmptyValue() {

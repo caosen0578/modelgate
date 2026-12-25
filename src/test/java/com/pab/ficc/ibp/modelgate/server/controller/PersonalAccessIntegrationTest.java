@@ -958,6 +958,54 @@ class PersonalAccessIntegrationTest {
     }
 
     @Test
+    void masksLegacyAuthorizationInPayloadDetailPreviewSearchAndExport() throws Exception {
+        var jdbc = new JdbcTemplate(dataSource);
+        var trace = "mgqa-legacy-authorization";
+        var ordinaryHeader = "sample-codebuddy-user";
+        var oldCredential = "sample-legacy-credential";
+        var escapedNameCredential = "sample-escaped-name-credential";
+        // 第一条凭证值跨过 SQL 预览长度，第二条覆盖历史 JSON 中转义过的字段名。
+        var headers = "{\"X-CodeBuddy-User-Id\":\"" + ordinaryHeader + "\",\"aUtHoRiZaTiOn\":"
+                + mapper.writeValueAsString("Bearer " + oldCredential + "\"\\\n" + "x".repeat(180))
+                + ",\"\\u0041uthorization\":\"Bearer " + escapedNameCredential + "\",\"Accept\":\"application/json\"}";
+        jdbc.update("INSERT INTO mg_request_payload (trace_id, app_id, model_id, request_headers) VALUES (?, ?, ?, ?)",
+                trace, "mgqa-auth-mask-app", "mgqa-auth-mask-model", headers);
+        try {
+            var id = jdbc.queryForObject("SELECT id FROM mg_request_payload WHERE trace_id=?", Long.class, trace);
+            client().get().uri("/modelgate/payload/detail?id=" + id).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.requestHeaders").value((String value) -> {
+                        var detail = org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> mapper.readTree(value));
+                        assertEquals("******", detail.path("aUtHoRiZaTiOn").asText());
+                        assertEquals("******", detail.path("Authorization").asText());
+                        assertEquals(ordinaryHeader, detail.path("X-CodeBuddy-User-Id").asText());
+                        assertEquals("application/json", detail.path("Accept").asText());
+                    });
+            var query = "/modelgate/payload/query?traceId=" + trace;
+            client().get().uri(query).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.items[0].requestHeadersPreview").value((String value) -> {
+                        assertTrue(value.contains(ordinaryHeader));
+                        assertTrue(value.contains("******"));
+                        assertFalse(value.contains(oldCredential));
+                    });
+            client().get().uri(query + "&format=csv").exchange().expectStatus().isOk().expectBody(String.class)
+                    .value(csv -> {
+                        assertTrue(csv.contains(ordinaryHeader));
+                        assertTrue(csv.contains("******"));
+                        assertFalse(csv.contains(oldCredential));
+                        assertFalse(csv.contains(escapedNameCredential));
+                    });
+            client().get().uri(query + "&headerKeyword=" + ordinaryHeader).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.data.total").isEqualTo(1);
+            for (String hidden : List.of(oldCredential, escapedNameCredential)) {
+                client().get().uri(query + "&headerKeyword=" + hidden).exchange().expectStatus().isOk()
+                        .expectBody().jsonPath("$.data.total").isEqualTo(0);
+            }
+        } finally {
+            jdbc.update("DELETE FROM mg_request_payload WHERE trace_id=?", trace);
+        }
+    }
+
+    @Test
     void capturesCodeBuddyIdentityFromGatewayRequestInAuditAndPayload() throws Exception {
         String app = "95731";
         String model = "mgqa-codebuddy-header";
@@ -1006,11 +1054,17 @@ class PersonalAccessIntegrationTest {
             String rawHeaders = jdbc.queryForObject("SELECT request_headers FROM mg_request_payload WHERE trace_id=?", String.class, trace);
             var headerFields = mapper.readTree(rawHeaders).fields();
             String recorded = null;
+            String recordedAuthorization = null;
             while (headerFields.hasNext()) {
                 var field = headerFields.next();
                 if (field.getKey().equalsIgnoreCase("X-Codebuddy-User-Id")) recorded = field.getValue().asText();
+                if (field.getKey().equalsIgnoreCase(HttpHeaders.AUTHORIZATION)) {
+                    recordedAuthorization = field.getValue().asText();
+                }
             }
             assertEquals(uuid.toUpperCase(java.util.Locale.ROOT), recorded);
+            assertEquals("******", recordedAuthorization);
+            assertFalse(rawHeaders.contains(key));
         } finally {
             jdbc.update("DELETE FROM mg_request_payload WHERE model_id=?", model);
             jdbc.update("DELETE FROM mg_audit_log WHERE model_id=?", model);

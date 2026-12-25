@@ -212,7 +212,7 @@ section{padding:18px 14px}h2{font-size:18px}.section-number{font-size:20px}.lane
   </div>
   <div class="notice warning"><strong>请求正文的现有边界：</strong>模型 POST JSON 由 BodyParseFilter 缓存原始正文。通用 HTTP/SSE 服务链路刻意不读取 body，因此目前通常只留档方法、路径、请求头和响应，<code>request_body</code> 为空；这不是通用服务的完整请求镜像。</div>
   <div class="notice warning"><strong>非流式服务开关的现有例外：</strong>非流式响应直接选择 FULL，而服务留档分支只检查 FULL 模式；因此全局录制开启时，即使该服务的录制开关关闭，非流式响应仍可能入库。图中如实标注该现状，本次未修改此行为。</div>
-  <div class="notice danger"><strong>敏感数据：</strong>当前请求头快照包含 Authorization / Cookie / Token，正文可能包含用户输入与模型输出，尚未脱敏。报文查询、详情、数据库访问及保留期必须受控；页面可查看不代表可以向所有员工开放。</div>
+  <div class="notice danger"><strong>敏感数据：</strong>新报文保存前对 Authorization 脱敏，历史报文在查询和导出时脱敏。其他请求头和正文可能包含凭证或业务信息，需要控制访问权限和保留期。</div>
 </section>
 
 <section id="replay" aria-labelledby="replay-title">

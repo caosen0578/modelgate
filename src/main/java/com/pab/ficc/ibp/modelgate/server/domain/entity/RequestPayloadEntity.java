@@ -67,8 +67,8 @@ public class RequestPayloadEntity {
     private String requestPath;
 
     /**
-     * 全部入站请求头 JSON 快照，包含 Authorization/Cookie/API Key 等凭证字段；
-     * 仅受字符保险丝限制，生产环境必须限制管理面与数据库访问权限。
+     * 入站请求头 JSON 快照。新记录的 Authorization 为固定掩码。
+     * 早期快照及其他敏感字段受管理面、数据库访问权限和报文保留期保护。
      */
     private String requestHeaders;
 

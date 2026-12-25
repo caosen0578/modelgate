@@ -8,6 +8,7 @@ import com.pab.ficc.ibp.modelgate.server.common.AdminScheduler;
 import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
 import com.pab.ficc.ibp.modelgate.server.common.ErrorCode;
 import com.pab.ficc.ibp.modelgate.server.common.PageSupport;
+import com.pab.ficc.ibp.modelgate.server.common.PayloadHeaderMask;
 import com.pab.ficc.ibp.modelgate.server.common.RecordCsv;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
 import com.pab.ficc.ibp.modelgate.server.admin.GatewayReportScope;
@@ -142,10 +143,11 @@ public class PayloadController {
 
     @Operation(summary = "分页查询报文记录（不含正文全文；pageIndex 从 1 开始，按时间倒序）")
     @GetMapping(UrlConstant.QUERY)
-    public Mono<Result<PageVo<PayloadListVO>>> query(PayloadQueryBO query) {
+    public Mono<Result<PageVo<PayloadListVO>>> query(PayloadQueryBO query, ServerHttpResponse response) {
         PayloadQueryBO q = query != null ? query : new PayloadQueryBO();
         // 校验放在 Mono 外：参数错误应当立刻返回，不必占用 boundedElastic 线程
         validate(q);
+        response.getHeaders().setCacheControl(CacheControl.noStore());
         return GatewayReportScope.read(visible -> {
                     var scope = appScopeResolver.resolve(q.getAppId(), q.getAppCode());
                     return toPageVo(doQuery(q, false, scope, visible, null, false));
@@ -195,15 +197,17 @@ public class PayloadController {
                     item.setAppId(null);
                     item.setUm(user.getPersonUm());
                     item.setPersonName(user.getAppName());
-                    if (!visible.all()) item.setRequestHeaders(null);
+                    item.setRequestHeaders(visible.all() ? PayloadHeaderMask.detail(item.getRequestHeaders()) : null);
                     return item;
                 }).subscribeOn(AdminScheduler.get()).timeout(AdminScheduler.REQUEST_TIMEOUT).map(Result::success);
     }
 
-    @Operation(summary = "查询单条报文全文（含全部请求头、请求报文、响应原文、响应正文）")
+    @Operation(summary = "查询单条报文全文（含脱敏请求头、请求报文、响应原文、响应正文）")
     @GetMapping(UrlConstant.DETAIL)
     public Mono<Result<PayloadDetailVO>> detail(
-            @Parameter(description = "报文记录主键 id") @RequestParam(name = "id") Long id) {
+            @Parameter(description = "报文记录主键 id") @RequestParam(name = "id") Long id,
+            ServerHttpResponse response) {
+        response.getHeaders().setCacheControl(CacheControl.noStore());
         return GatewayReportScope.read(visible -> {
                     reportScope.requirePayload(visible, id);
                     PayloadDetailVO vo = payloadMapper.selectDetailById(id);
@@ -212,7 +216,7 @@ public class PayloadController {
                         throw new BusinessException(ErrorCode.INVALID_PARAMETER,
                                 "报文不存在或已过保留期被清理: id=" + id);
                     }
-                    if (!visible.all()) vo.setRequestHeaders(null);
+                    vo.setRequestHeaders(visible.all() ? PayloadHeaderMask.detail(vo.getRequestHeaders()) : null);
                     return vo;
                 })
                 .subscribeOn(AdminScheduler.get())
@@ -554,14 +558,21 @@ public class PayloadController {
         if (notBlank(headerKeyword)) {
             // request_headers 有总字符保险丝、远小于正文，但前导 % 仍不能走 B-Tree；
             // 因此复用同一套 TraceID/24h 候选集上界、LIKE 转义与 JDBC 超时。
+            // 先遮蔽历史凭证再比较关键字，避免查询结果反映 Authorization 的原始值。
             String kw = "%" + escapeLike(headerKeyword.trim()) + "%";
-            w.apply("request_headers LIKE {0} ESCAPE '" + LIKE_ESCAPE + "'", kw);
+            w.apply("REGEXP_REPLACE(request_headers, {0}, {1}) LIKE {2} ESCAPE '" + LIKE_ESCAPE + "'",
+                    PayloadHeaderMask.SEARCH_PATTERN, PayloadHeaderMask.SEARCH_REPLACEMENT, kw);
         }
 
         w.orderByDesc(!exporting, RequestPayloadEntity::getCreateTime)
          .orderByDesc(RequestPayloadEntity::getId);
 
-        return payloadMapper.selectListPage(new Page<>(q.getPageIndex(), q.getPageSize(), !exporting), w);
+        var page = payloadMapper.selectListPage(new Page<>(q.getPageIndex(), q.getPageSize(), !exporting), w);
+        // 应用、个人、列表及 CSV 导出共用此处，兼容历史明文与 SQL 截断的请求头预览。
+        for (var row : page.getRecords()) {
+            row.setRequestHeadersPreview(PayloadHeaderMask.preview(row.getRequestHeadersPreview(), row.getRequestHeadersLen()));
+        }
+        return page;
     }
 
     /** 列表 VO 已是最终形态，无需再映射，这里只做 PageVo 包装。 */
